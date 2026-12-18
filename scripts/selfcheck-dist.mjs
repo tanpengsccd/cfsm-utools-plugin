@@ -252,15 +252,15 @@ if (fs.existsSync(preloadPath)) {
     fail('preload.js 存在动态 require 调用');
   }
 
-  // 检查挂载在 window 上的命名空间（仅允许桥接对象及初始化失败信息）
+  // 检查挂载在 window 上的命名空间（仅允许桥接对象、一次性主框选择及初始化失败信息）
   const windowAssigns = [...preloadCode.matchAll(/\bwindow\.([A-Za-z0-9_$]+)\s*=/g)].map((m) => m[1]);
-  const forbiddenWindowAssigns = windowAssigns.filter((prop) => prop !== 'cfsmBridge' && prop !== '__cfsmPreloadError');
+  const forbiddenWindowAssigns = windowAssigns.filter((prop) => prop !== 'cfsmBridge' && prop !== '__cfsmPreloadError' && prop !== '__cfsmPendingMainPushSelection');
   if (forbiddenWindowAssigns.length > 0) {
     fail(`preload.js 在 window 上挂载了未授权属性：${forbiddenWindowAssigns.join(', ')}`);
   } else if (!windowAssigns.includes('cfsmBridge')) {
     fail('preload.js 未挂载 window.cfsmBridge');
   } else {
-    pass('preload.js 遵守最小暴露原则，仅暴露桥接对象及失败诊断');
+    pass('preload.js 遵守最小暴露原则，仅暴露桥接对象、一次性主框选择及失败诊断');
   }
 
   // 检查禁用模式

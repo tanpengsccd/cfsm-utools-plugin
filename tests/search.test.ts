@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { buildMockSnapshot } from '../src/lib/mockBridge';
 import { normalizeSnapshot } from '../src/lib/normalizer';
 import {
-  buildMainPushResults,
+  buildPushIndex,
   buildSearchIndex,
   extractQueryFromEnterPayload,
   searchServers,
@@ -67,26 +67,15 @@ describe('src/lib/search', () => {
     expect(searchServers(index, { query: 'r:us 备份' })).toHaveLength(1);
   });
 
-  it('builds concise high-density onMainPush results with serverId in option', () => {
-    const emptyPush = buildMainPushResults([], 'VPS hk');
-    expect(emptyPush).toHaveLength(1);
-    expect(emptyPush[0].text).toContain('暂无节点缓存');
-    const setup = buildMainPushResults(index, 'sm 日本', 6, false, false);
-    expect(setup).toEqual([expect.objectContaining({
-      text: expect.stringContaining('未配置 CFSM'), action: 'open-settings',
-    })]);
-    expect(emptyPush[0]?.action).toBe('open-settings');
-
-    const hkPush = buildMainPushResults(index, 'VPS xg', 6);
-    expect(hkPush.length).toBeGreaterThanOrEqual(1);
-    expect(hkPush[0]?.text).toContain('香港 CN2 旗舰节点');
-    expect(hkPush[0]?.text).toContain('CPU');
-    expect(hkPush[0]?.text).toContain('RAM');
-    expect(hkPush[0]?.text).toContain('192.0.2.11');
-    expect(hkPush[0]?.serverId).toBe('11111111-1111-4111-8111-111111111101');
-    expect(hkPush[0]?.action).toBe('select-server');
-
-    const capped = buildMainPushResults(index, 'VPS', 3);
-    expect(capped).toHaveLength(3);
+  it('persists search fields for visible and hidden nodes without full card payloads', () => {
+    const entries = buildPushIndex(index);
+    expect(entries).toHaveLength(servers.length);
+    expect(entries.some((s) => s.isHidden)).toBe(true);
+    const jp = entries.find((s) => s.region === 'JP')!;
+    expect(jp.regionAlias).toContain('日本');
+    expect(jp.pinyinFull).toContain('dongjing');
+    expect(jp.pinyinInitials).toContain('dj');
+    expect(jp.ddns).toContain('jp-edge.example.com');
+    expect(jp).not.toHaveProperty('assetMeta');
   });
 });

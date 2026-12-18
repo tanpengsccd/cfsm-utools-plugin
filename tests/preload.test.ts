@@ -1,3 +1,6 @@
+import { buildMockSnapshot } from '../src/lib/mockBridge';
+import { normalizeSnapshot } from '../src/lib/normalizer';
+import { buildSearchIndex, buildPushIndex } from '../src/lib/search';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -486,5 +489,83 @@ describe('public/preload.js CommonJS bridge', () => {
     expect(winRes.copied).toBe(true);
     expect(winRes.command).toBe('ssh hk-cn2');
     expect(copyTextMock).toHaveBeenCalledWith('ssh hk-cn2');
+  });
+
+  function pushHost() {
+    const onMainPush = vi.fn();
+    const win = { utools: { onMainPush, getPluginLocalDataPath: () => tmpDir } };
+    const bridge = loadPreloadCommonJs(win).windowObj!.cfsmBridge as CfsmBridge;
+    expect(onMainPush).toHaveBeenCalledTimes(1);
+    const [push, select] = onMainPush.mock.calls[0];
+    return { bridge, push, select, win };
+  }
+
+  it('registers synchronously, reads the local index and consumes selections once', () => {
+    const { bridge, push, select, win } = pushHost();
+    const [guide] = push({ payload: 'sm 日本' });
+    expect(guide._cfsmAction).toBe('open-settings');
+    expect(select({ option: guide })).toBe(true);
+    expect(bridge.consumePendingSelection?.()?.action).toBe('open-settings');
+    bridge.saveConfig({ baseUrl, apiToken: 'demo' });
+    const searchIndex = Array.from({ length: 9 }, (_, i) => ({
+      id: String(i), name: '东京-' + i, region: '日本', group: 'BGP', ip: '192.0.2.10',
+      isOnline: i !== 2, isHidden: i === 0, cpu: 4, ramPercent: 38, trafficPercent: 42,
+      daysUntilExpire: 12, pinyinFull: 'dongjing', pinyinInitials: 'dj', netIn: 1024, netOut: 2048,
+      ddns: 'jp.example.com', latency: '电信 42ms',
+    }));
+    fs.writeFileSync(path.join(tmpDir, 'snapshot.json'), JSON.stringify({
+      sourceBaseUrl: baseUrl, fetchedAt: Date.now(), rawServers: [], searchIndex,
+    }));
+    const rows = push({ payload: 'SM 日本 DJ' });
+    expect(rows).toHaveLength(6);
+    expect(rows[0].text).toBe('🟢 东京-1 ｜ CPU 4% · RAM 38% · 流量 42% · 192.0.2.10 · 12天到期');
+    expect(rows[0].title).toContain('↑ 2 KB/s ↓ 1 KB/s · DDNS jp.example.com · 电信 42ms · 回车打开卡片详情');
+    expect(rows[1].text).toContain('🔴 东京-2 ｜ 离线');
+    expect(select({ option: rows[1] })).toBe(true);
+    expect(win).toHaveProperty('__cfsmPendingMainPushSelection.serverId', '2');
+    expect(bridge.consumePendingSelection?.()).toMatchObject({ serverId: '2', query: '日本 DJ' });
+    expect(bridge.consumePendingSelection?.()).toBeNull();
+    expect(push({ payload: 'cfsm dongjing missing' })).toHaveLength(0);
+    bridge.saveConfig({ showHiddenServers: true });
+    expect(push({ payload: 'vps dongjing BGP' })[0]._cfsmServerId).toBe('0');
+    expect(requestLog).toHaveLength(0);
+  });
+
+  it('reads the frontend pinyin index after a cold restart and honors hidden preferences', () => {
+    const { bridge } = pushHost();
+    const snapshot = { ...buildMockSnapshot(), sourceBaseUrl: baseUrl };
+    bridge.saveConfig({ baseUrl, apiToken: 'demo' });
+    fs.writeFileSync(path.join(tmpDir, 'snapshot.json'), JSON.stringify(snapshot));
+    bridge.saveSearchCache!(buildPushIndex(buildSearchIndex(normalizeSnapshot(snapshot))), snapshot);
+    expect(bridge.loadSnapshot()?.searchIndex).toHaveLength(8);
+    const { push } = pushHost();
+    expect(push({ payload: 'sm 日本' })[0].text).toContain('东京');
+    expect(push({ payload: 'sm dj dongjing jp-edge' })[0].text).toContain('东京');
+    expect(push({ payload: 'sm @offline' })[0].text).toContain('离线');
+    expect(push({ payload: 'sm 台北' })).toHaveLength(0);
+    bridge.saveConfig({ showHiddenServers: true });
+    expect(push({ payload: 'sm 台北' })).toHaveLength(1);
+  });
+
+  it.each([true, false])('returns before background HTTP and deduplicates refresh (cached %s)', async (cached) => {
+    const { bridge, push } = pushHost();
+    bridge.saveConfig({ baseUrl, apiToken: 'demo' });
+    if (cached) fs.writeFileSync(path.join(tmpDir, 'snapshot.json'), JSON.stringify({
+      sourceBaseUrl: baseUrl, fetchedAt: 1, rawServers: [{ id: 'old', name: '日本' }],
+    }));
+    let respond!: () => void;
+    routeHandler = (_, res) => {
+      respond = () => res.end(JSON.stringify({ servers: [{ id: 'new', name: '日本', ddns: {} }] }));
+    };
+    const first = push({ payload: 'sm 日本' });
+    expect(first[0]).toMatchObject(cached ? { _cfsmServerId: 'old' } : { _cfsmAction: 'open-search' });
+    expect(requestLog).toHaveLength(0);
+    await vi.waitFor(() => expect(requestLog).toHaveLength(1));
+    expect(push({ payload: 'sm 日本' })).toEqual(first);
+    const joined = bridge.fetchSnapshot({ force: false });
+    respond();
+    await joined;
+    expect(push({ payload: 'sm 日本' })[0]._cfsmServerId).toBe('new');
+    expect(requestLog).toHaveLength(1);
   });
 });

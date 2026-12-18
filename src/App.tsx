@@ -14,7 +14,7 @@ import { normalizeSnapshot, computeFleetStats } from './lib/normalizer';
 import {
   buildSearchIndex,
   searchServers,
-  buildMainPushResults,
+  buildPushIndex,
   extractQueryFromEnterPayload,
 } from './lib/search';
 import {
@@ -24,7 +24,8 @@ import {
   resolveServerPanelUrl,
   resolveSshTarget,
 } from './lib/format';
-import type { PluginConfig, QuickFilterKey, SortKey, CfsmMainPushItem, DefaultActionKey } from './types/cfsm';
+import type { PluginConfig, QuickFilterKey, SortKey, DefaultActionKey } from './types/cfsm';
+import type { PendingSelection } from './types/bridge';
 import { Settings, actions, themes, hint } from './Settings';
 import { Card, Detail, type Run } from './Server';
 const placeholder = '搜节点名 / 拼音 / 分组 / IP / DDNS / 厂商 / 备注...';
@@ -67,9 +68,6 @@ function Age({ time }: { time?: number }) {
 }
 function PreloadDiagnostic() {
   const u = window.utools;
-  useLayoutEffect(() => {
-    hostCall(u?.onMainPush, () => [{ icon: 'logo.png', text: 'Preload 桥接未加载 · 回车查看修复步骤' }], () => true);
-  }, [u]);
   return (
     <div className="app">
       <section className="empty welcome" role="alert">
@@ -135,20 +133,21 @@ function Dashboard() {
   const hiddenCount = allNodes.length - nodes.length;
   const index = useMemo(() => {
     let entries: ReturnType<typeof buildSearchIndex> | undefined;
-    return () => (entries ??= buildSearchIndex(nodes));
-  }, [nodes]);
+    return () => (entries ??= buildSearchIndex(allNodes));
+  }, [allNodes]);
+  useLayoutEffect(() => bridge.onBackgroundSnapshot?.(cache), [bridge]);
   useEffect(() => {
-    if (!visible || !window.requestIdleCallback) return;
-    const handle = window.requestIdleCallback(() => index());
-    return () => window.cancelIdleCallback(handle);
-  }, [visible, index]);
+    if (snapshot && !snapshot.searchIndex && bridge.saveSearchCache) {
+      bridge.saveSearchCache(buildPushIndex(index()), snapshot);
+    }
+  }, [bridge, snapshot, index]);
   const stats = useMemo(() => computeFleetStats(nodes), [nodes]);
   const list = useMemo(
     () =>
-      searchServers(query ? index() : nodes, { query, filter, sort, includeHidden: true })
+      searchServers(query ? index() : nodes, { query, filter, sort, includeHidden: config.showHiddenServers })
         .filter((m) => !group || m.server.group === group)
         .map((m) => m.server),
-    [nodes, index, query, filter, group, sort],
+    [nodes, index, query, filter, group, sort, config.showHiddenServers],
   );
   const firstRun = guide || !ready(config);
   const current = firstRun ? undefined : (list.find((n) => n.id === selected) ?? list[0]);
@@ -210,7 +209,7 @@ function Dashboard() {
     }
   }
   function saved(c: PluginConfig) {
-    const changed = c.baseUrl !== config.baseUrl || c.apiToken !== config.apiToken;
+    const changed = c.baseUrl !== config.baseUrl || c.apiToken !== config.apiToken || c.customUserAgent !== config.customUserAgent;
     setConfig(c);
     configure(false);
     showGuide(false);
@@ -259,7 +258,7 @@ function Dashboard() {
       notify('操作失败，请检查系统权限');
     }
   };
-  function enter(code: string, type: string, payload: unknown, item?: CfsmMainPushItem) {
+  function enter(code: string, type: string, payload: unknown, item?: PendingSelection) {
     hidden.current = false;
     show(true);
     setDark(dark());
@@ -268,16 +267,20 @@ function Dashboard() {
       hostCall(u?.removeSubInput);
       return;
     }
-    const target =
-      nodes.find((n) => n.id === item?.serverId) ?? nodes.find((n) => n.name === item?.serverName);
-    const initial = target && payload === item?.text ? '' : extractQueryFromEnterPayload(type, payload);
+    const fresh = item ? bridge.loadSnapshot() : null;
+    const active = fresh?.sourceBaseUrl === config.baseUrl ? fresh : snapshot;
+    if (active !== snapshot) cache(active);
+    const available = active === snapshot ? nodes : normalizeSnapshot(active).filter((n) => config.showHiddenServers || !n.isHidden);
+    const target = item?.serverId && available.find((n) => n.id === item.serverId);
+    let initial = item?.query ?? extractQueryFromEnterPayload(type, payload);
+    if (target && initial && !searchServers([target], { query: initial, includeHidden: true }).length) initial = '';
     reset(initial);
     if (target) {
       select(target.id);
       expand(true);
     }
     setupSearch(initial, Boolean(target));
-    if (!snapshot || Date.now() - snapshot.fetchedAt > config.refreshCooldownSec * 1000)
+    if (!active || Date.now() - active.fetchedAt > config.refreshCooldownSec * 1000)
       void refresh(false);
   }
   function setupSearch(initial: string, initializing: boolean) {
@@ -296,37 +299,24 @@ function Dashboard() {
     if (initial) hostCall(u?.setSubInputValue, initial);
   }
   // uTools 没有注销接口。稳定回调通过 ref 读取最新一次提交的索引和配置。
-  const latest = useRef({ enter, index, includeHidden: config.showHiddenServers, configured: ready(config) });
+  const latest = useRef(enter);
   useLayoutEffect(() => {
-    latest.current = { enter, index, includeHidden: config.showHiddenServers, configured: ready(config) };
+    latest.current = enter;
   });
   const registered = useRef(false);
   useLayoutEffect(() => {
     if (!u || registered.current) return;
     registered.current = true;
-    let items: CfsmMainPushItem[] = [],
-      chosen: CfsmMainPushItem | undefined;
-    hostCall(
-      u.onMainPush,
-      (a) => {
-        const { index, includeHidden, configured } = latest.current;
-        items = buildMainPushResults(index(), a.payload, 6, includeHidden, configured);
-        return items;
-      },
-      (a) => {
-        const option = a.option as CfsmMainPushItem;
-        chosen =
-          items.find((i) => i.serverId && i.serverId === option?.serverId) ??
-          items.find((i) => i.text === option?.text || i.serverName === option?.serverName) ??
-          option;
-        return true;
-      },
-    );
-    hostCall(u?.onPluginEnter, (a) => {
-      latest.current.enter(a.code, a.type, a.payload, chosen ?? a.option);
-      chosen = undefined;
+    // 冷启动时，选择和进入事件可能都早于 React 挂载。
+    let early = bridge.consumePendingSelection?.();
+    if (early) latest.current('cfsm-search', 'regex', early.query, early);
+    hostCall(u.onPluginEnter, (a) => {
+      const choice = bridge.consumePendingSelection?.() ?? early;
+      early = null;
+      latest.current(a.code, a.type, a.payload, choice ?? undefined);
     });
     hostCall(u?.onPluginOut, () => {
+      early = null;
       hidden.current = true;
       show(false);
       clearTimeout(timer.current);

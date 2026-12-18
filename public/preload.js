@@ -6,7 +6,7 @@
  * 合规约束：
  * - 明文可读 CommonJS，不经打包、压缩或混淆
  * - 仅使用 Node.js 内置模块与 window.utools，零第三方依赖
- * - 最小暴露原则：正常时仅挂载冻结的 window.cfsmBridge，初始化失败时提供诊断信息
+ * - 最小暴露原则：仅挂载冻结的 window.cfsmBridge 和一次性主框选择，初始化失败时提供诊断信息
  * - 所有本地配置与快照均保存在插件本地数据目录，不写入 uTools 云同步数据库
  * - 无后台定时轮询、无剪贴板监听、无远程代码执行
  */
@@ -671,7 +671,7 @@ try {
     return servers.some((item) => item && typeof item.ddns === 'object' && item.ddns !== null);
   }
 
-  function createBridge(deps = {}) {
+  function createRuntime(deps = {}) {
     // 宿主可能在 preload 执行后才注入 utools。
     function host() {
       if (deps.utoolsApi !== undefined) return deps.utoolsApi;
@@ -755,6 +755,8 @@ try {
     }
 
     function clearCache() {
+      generation++;
+      inFlight = undefined;
       const snapshotPath = getSnapshotPath();
       try {
         if (fs.existsSync(snapshotPath)) {
@@ -778,7 +780,172 @@ try {
       return stored;
     }
 
-    async function fetchSnapshot(options = {}) {
+    let backgroundListener;
+    let inFlight;
+    let generation = 0;
+    function fetchSnapshot(options = {}) {
+      if (inFlight && !options.force) return inFlight;
+      const version = ++generation;
+      const request = requestSnapshot(options, version).finally(() => {
+        if (request === inFlight) inFlight = undefined;
+      });
+      inFlight = request;
+      return request;
+    }
+
+    function saveSearchCache(entries, source) {
+      const snapshot = loadSnapshot();
+      if (!snapshot || snapshot.searchIndex || snapshot.fetchedAt !== source.fetchedAt ||
+          snapshot.sourceBaseUrl !== source.sourceBaseUrl || !Array.isArray(entries)) return;
+      try {
+        writeJsonAtomic(getSnapshotPath(), { ...snapshot, searchIndex: entries }, 0o600);
+      } catch (_) {
+        // 索引写入失败仍可从原始快照检索。
+      }
+    }
+
+    let scheduled = false;
+    function scheduleRefresh() {
+      if (scheduled || inFlight) return;
+      scheduled = true;
+      const version = generation;
+      Promise.resolve().then(async () => {
+        scheduled = false;
+        if (inFlight || version !== generation) return;
+        const result = await fetchSnapshot({ force: false });
+        if (generation === version + 1 && result.ok && result.snapshot) backgroundListener?.(result.snapshot);
+      }).catch(() => {
+        // 主框始终使用上次成功的快照，网络错误由前台刷新显示。
+      });
+    }
+
+    // 仅主框复用解析结果，文件被其他窗口原子替换后立即重读。
+    const files = new Map();
+    function readForPush(file) {
+      const stat = fs.statSync(file, { throwIfNoEntry: false });
+      if (!stat) return null;
+      const previous = files.get(file);
+      const stamp = [stat.ino, stat.mtimeMs, stat.size].join('/');
+      if (previous?.stamp === stamp) return previous.data;
+      const data = readJsonSafe(file);
+      files.set(file, { stamp, data });
+      return data;
+    }
+
+    // 兼容升级前的快照、以及前端尚未生成拼音的首次请求。
+    function fromRaw(s) {
+      const meta = s.asset_meta || {};
+      const percent = (used, total) => total > 0 ? used * 100 / total : null;
+      return {
+        ...s, ...meta, id: String(s.id), regionAlias: s.region === 'JP' ? 'JP 日本 东京 大阪' : s.region, group: s.server_group ?? s.group,
+        isHidden: [true, 1, '1', 'true'].includes(s.is_hidden ?? s.isHidden),
+        isOnline: s.is_online ?? s.isOnline ?? (s.status === 'online'),
+        ip: s.ip_v4_address || s.ipv4 || s.ip_v6_address || s.ipv6,
+        ddns: s.ddns?.domains || s.ddns?.domain, sshAlias: meta.ssh_alias,
+        ramPercent: s.ram_percent ?? percent(s.ram_used, s.ram_total),
+        trafficPercent: s.traffic_used_percent, daysUntilExpire: s.days_until_expire,
+        netIn: s.net_in_speed, netOut: s.net_out_speed,
+        latency: ['ct', 'cu', 'cm'].map((k, i) =>
+          ['电信', '联通', '移动'][i] + ' ' + (s['ping_' + k] ?? '--') + 'ms').join(' / '),
+      };
+    }
+
+    function pushRow(s) {
+      const pct = value => value == null ? '--' : Math.round(value) + '%';
+      const days = s.daysUntilExpire;
+      const speed = value => value == null ? '--' : Math.round(value / 1024) + ' KB/s';
+      const parts = [
+        s.isOnline ? `CPU ${pct(s.cpu)} · RAM ${pct(s.ramPercent)}` : '离线',
+        '流量 ' + (s.trafficPercent == null ? s.trafficUsage || '--' : pct(s.trafficPercent)),
+        s.ip || s.ddns || s.sshAlias,
+        days == null ? '' : days < 0 ? '已过期' : days + '天到期',
+      ].filter(Boolean);
+      const title = [
+        s.group, s.region, `↑ ${speed(s.netOut)} ↓ ${speed(s.netIn)}`,
+        s.ddns && 'DDNS ' + s.ddns, s.latency, '回车打开卡片详情',
+      ].filter(Boolean).join(' · ');
+      return {
+        icon: 'logo.png', _cfsmServerId: s.id, title,
+        text: `${s.isOnline ? '🟢' : '🔴'} ${s.name || s.id} ｜ ${parts.join(' · ')}`,
+      };
+    }
+
+    let lastQuery = '';
+    let results = [];
+    function matchesTerm(s, text, term) {
+      switch (term) {
+        case '@online': case '@on': case 'status:online': return s.isOnline;
+        case '@offline': case '@off': case 'status:offline': return !s.isOnline;
+        case '@expiring': case '@exp': case 'status:expiring':
+          return s.daysUntilExpire != null && s.daysUntilExpire <= 30;
+        case '@high': case '@traffic': case 'status:high-traffic': return s.highTraffic || s.trafficPercent >= 85;
+        case '@drifted': case '@ddns': case 'status:drifted': return s.drifted;
+      }
+      const filter = /^(g|group|r|region|t|tag|p|provider):(.+)$/.exec(term);
+      if (!filter) return text.includes(term);
+      const field = { g: s.group, r: s.regionAlias || s.region, t: s.tags, p: s.provider }[filter[1][0]];
+      return String(field || '').toLowerCase().includes(filter[2]);
+    }
+
+    function searchMain(query) {
+      const dir = getDataDir();
+      const config = normalizeConfigRecord(readForPush(path.join(dir, CONFIG_FILE_NAME)));
+      if (!config.baseUrl || !config.apiToken) {
+        return [{ icon: 'logo.png', text: '未配置 CFSM · 回车进入首次配置引导',
+          title: '填写面板地址与只读 API Token 后即可秒搜 VPS', _cfsmAction: 'open-settings' }];
+      }
+      const snapshot = readForPush(path.join(dir, SNAPSHOT_FILE_NAME));
+      if (snapshot?.sourceBaseUrl !== config.baseUrl || !Array.isArray(snapshot.rawServers)) {
+        scheduleRefresh();
+        return [{ icon: 'logo.png', text: '首次加载 CFSM 节点数据 · 回车打开',
+          title: '正在后台拉取节点列表', _cfsmAction: 'open-search' }];
+      }
+      if (Date.now() - (snapshot.fetchedAt || 0) >= config.refreshCooldownSec * 1000) scheduleRefresh();
+      const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+      const rows = [];
+      const indexed = Array.isArray(snapshot.searchIndex);
+      for (const item of indexed ? snapshot.searchIndex : snapshot.rawServers) {
+        if (item?.id == null) continue;
+        const s = indexed ? item : fromRaw(item);
+        if (s.isHidden && !config.showHiddenServers) continue;
+        const text = [s.id, s.name, s.group, s.region, s.regionAlias, s.tags, s.ip, s.ddns, s.provider,
+          s.purpose, s.note, s.sshAlias, s.network, s.pinyinFull, s.pinyinInitials].join(' ').toLowerCase();
+        if (!terms.every(term => matchesTerm(s, text, term))) continue;
+        rows.push(pushRow(s));
+        if (rows.length === 6) break;
+      }
+      return rows;
+    }
+
+    function mainPush(action) {
+      try {
+        lastQuery = String(action?.payload || '').trim().replace(/^(?:vps|sm|cfsm|服务器监控)(?:\s+|$)/i, '');
+        results = searchMain(lastQuery);
+      } catch (_) {
+        results = [{ icon: 'logo.png', text: '本地快照读取失败 · 回车检查设置', _cfsmAction: 'open-settings' }];
+      }
+      return results;
+    }
+
+    function selectMain(action) {
+      const option = action?.option;
+      const match = results.find(row => row.text === option?.text);
+      const serverId = option?._cfsmServerId ?? match?._cfsmServerId;
+      window.__cfsmPendingMainPushSelection = {
+        serverId, action: serverId ? 'select-server' : option?._cfsmAction ?? match?._cfsmAction,
+        query: lastQuery, ts: Date.now(),
+      };
+      return true;
+    }
+
+    function consumePendingSelection() {
+      if (typeof window === 'undefined') return null;
+      const pending = window.__cfsmPendingMainPushSelection;
+      delete window.__cfsmPendingMainPushSelection;
+      return pending || null;
+    }
+
+    async function requestSnapshot(options, version) {
       const startedAt = Date.now();
       const force = Boolean(options && options.force);
       const includeDdnsOpt = options && typeof options.includeDdns === 'boolean'
@@ -855,7 +1022,7 @@ try {
           etag: serversRes.etag || cached.etag || '',
         };
         try {
-          writeJsonAtomic(getSnapshotPath(), updatedSnapshot, 0o600);
+          if (version === generation) writeJsonAtomic(getSnapshotPath(), updatedSnapshot, 0o600);
         } catch (_) {
           // 缓存写入失败不阻断本次结果返回
         }
@@ -928,7 +1095,7 @@ try {
       };
 
       try {
-        writeJsonAtomic(getSnapshotPath(), snapshot, 0o600);
+        if (version === generation) writeJsonAtomic(getSnapshotPath(), snapshot, 0o600);
       } catch (err) {
         warnings.push(`本地快照写入失败：${err?.message || String(err)}`);
       }
@@ -1115,7 +1282,13 @@ try {
       });
     }
 
-    return Object.freeze({
+    const bridge = Object.freeze({
+      consumePendingSelection,
+      saveSearchCache,
+      onBackgroundSnapshot(listener) {
+        backgroundListener = listener;
+        return () => { backgroundListener = undefined; };
+      },
       getPlatform,
       loadConfig,
       saveConfig,
@@ -1127,10 +1300,15 @@ try {
       openExternal,
       openSshTerminal,
     });
+    return { bridge, mainPush, selectMain };
   }
 
   if (typeof window !== 'undefined') {
-    window.cfsmBridge = createBridge();
+    const runtime = createRuntime();
+    window.cfsmBridge = runtime.bridge;
+    if (window.utools && typeof window.utools.onMainPush === 'function') {
+      window.utools.onMainPush(runtime.mainPush, runtime.selectMain);
+    }
   }
   if (typeof window === 'undefined' && typeof module !== 'undefined' && module.exports) {
     module.exports = {
@@ -1140,7 +1318,7 @@ try {
       validateExternalUrl,
       validateSshTarget,
       buildSshCommand,
-      createBridge,
+      createBridge: deps => createRuntime(deps).bridge,
     };
   }
 } catch (err) {

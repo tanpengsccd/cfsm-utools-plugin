@@ -15,7 +15,17 @@ import type {
   TestConnectionResult,
 } from './cfsm';
 
+export interface PendingSelection {
+  serverId?: string;
+  action?: 'select-server' | 'open-settings' | 'open-search';
+  query: string;
+  ts: number;
+}
+
 export interface CfsmBridge {
+  consumePendingSelection?(): PendingSelection | null;
+  saveSearchCache?(entries: ReturnType<typeof import('../lib/search').buildPushIndex>, snapshot: CachedSnapshot): void;
+  onBackgroundSnapshot?(listener: (snapshot: CachedSnapshot) => void): () => void;
   getPlatform(): PlatformInfo;
   loadConfig(): PluginConfig;
   saveConfig(partial: Partial<PluginConfig>): SaveConfigResult;

@@ -1,14 +1,11 @@
 import { pinyin } from 'pinyin-pro';
 import type {
-  CfsmMainPushItem,
   QuickFilterKey,
   ServerCardItem,
   SortKey,
 } from '../types/cfsm';
 import {
   formatBytes,
-  formatExpiryText,
-  formatPercent,
   formatPingMs,
   resolvePrimaryIp,
 } from './format';
@@ -509,75 +506,25 @@ export function searchServers(
   return matches;
 }
 
-export function buildMainPushResults(
-  serversOrIndex: ServerSearchEntry[] | ServerCardItem[],
-  rawPayload: unknown,
-  maxItems = 6,
-  includeHidden = false,
-  configured = true,
-): CfsmMainPushItem[] {
-  const limit = Math.max(1, Math.min(20, Math.trunc(maxItems) || 6));
-  const payloadStr = typeof rawPayload === 'string' ? rawPayload : '';
-  const query = extractQueryFromEnterPayload('regex', payloadStr);
-
-  if (!configured || serversOrIndex.length === 0) {
-    return [
-      {
-        icon: 'logo.png',
-        text: configured ? '暂无节点缓存 · 回车检查设置' : '未配置 CFSM · 回车进入首次设置',
-        title: configured ? '确认连接后保存设置，同步节点快照' : '配置面板地址与只读 API Token 后即可搜索 VPS',
-        action: 'open-settings',
-      },
-    ];
-  }
-
-  const results = searchServers(serversOrIndex, {
-    query,
-    includeHidden,
-    sort: 'smart',
-  }).slice(0, limit);
-
-  return results.map(({ server }) => {
-    const statusDot = !server.isOnline ? '🔴' : (server.degraded || isDriftedServer(server) ? '🟡' : '🟢');
-    const cpuPart = `CPU ${formatPercent(server.cpuPercent, 0)}`;
-    const ramPart = `RAM ${formatPercent(server.ramPercent, 0)}`;
-
-    const trafficPart = server.trafficUsedPercent !== null
-      ? `流量 ${formatPercent(server.trafficUsedPercent, 0)}`
-      : `流量 ${formatBytes(server.trafficUsedBytes, 1)}`;
-
-    const primaryIp = resolvePrimaryIp(server, 'v4');
-    const addrPart = primaryIp || server.ddns?.domains[0] || server.assetMeta.sshAlias || '--';
-
-    const textParts = [
-      `${statusDot} ${server.name}`,
-      server.isOnline ? `${cpuPart} · ${ramPart}` : '离线',
-      trafficPart,
-      addrPart,
-    ];
-
-    const pingSummary = server.isOnline
-      ? `电信 ${formatPingMs(server.threeNet.ct)} / 联通 ${formatPingMs(server.threeNet.cu)} / 移动 ${formatPingMs(server.threeNet.cm)}`
-      : '节点当前离线';
-
-    const expiry = formatExpiryText(server.daysUntilExpire, server.expireDate, server.autoRenewal);
-    const titleParts = [
-      `${server.group}${server.region ? ` · ${server.region}` : ''}`,
-      pingSummary,
-      server.ddns?.domains[0] ? `DDNS: ${server.ddns.domains[0]}${server.ddns.ipDrifted ? '(IP漂移)' : ''}` : '',
-      expiry.level !== 'none' ? `到期: ${expiry.text}` : '',
-      server.assetMeta.sshAlias ? `SSH: ${server.assetMeta.sshAlias}` : '',
-      server.note ? `备注: ${server.note}` : '',
-    ].filter(Boolean);
-
+// 只持久化主框需要的字段，复用卡片搜索已经生成的拼音。
+export function buildPushIndex(entries: ServerSearchEntry[]) {
+  return entries.map((entry) => {
+    const { server: s } = entry;
+    const fields = [entry.name, entry.group, entry.region, entry.tags, entry.provider, entry.purpose, entry.note];
+    const { ct, cu, cm } = s.threeNet;
     return {
-      icon: 'logo.png',
-      text: textParts.join(' · '),
-      title: titleParts.join(' | '),
-      serverId: server.id,
-      serverName: server.name,
-      ip: primaryIp,
-      action: 'select-server',
+      id: s.id, name: s.name, group: s.group, region: s.region, tags: s.tags,
+      regionAlias: entry.region.rawLower, network: entry.network,
+      ip: resolvePrimaryIp(s, 'v4'), ddns: s.ddns?.domains.join(', ') || '',
+      provider: s.assetMeta.provider, purpose: s.assetMeta.purpose, note: s.note, sshAlias: s.assetMeta.sshAlias,
+      isOnline: s.isOnline, isHidden: s.isHidden, cpu: s.cpuPercent,
+      ramPercent: s.ramPercent, diskPercent: s.diskPercent, trafficPercent: s.trafficUsedPercent,
+      highTraffic: isHighTrafficServer(s), drifted: isDriftedServer(s),
+      trafficUsage: formatBytes(s.trafficUsedBytes, 1),
+      netIn: s.netInSpeedBps, netOut: s.netOutSpeedBps, daysUntilExpire: s.daysUntilExpire,
+      latency: [ct, cu, cm].map((slot) => slot.label + ' ' + formatPingMs(slot)).join(' / '),
+      pinyinFull: fields.flatMap((f) => [f.full, f.fullZhOnly]).filter(Boolean).join(' '),
+      pinyinInitials: fields.map((f) => f.initials).filter(Boolean).join(' '),
     };
   });
 }

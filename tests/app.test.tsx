@@ -138,15 +138,15 @@ it('keeps cards on failed force refresh and allows retry', async () => {
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
-it('resolves synchronous main push selection by text, honors cooldown and auto hide', () => {
+it('resolves preload main push selection, honors cooldown and auto hide', () => {
   const { bridge, api, enter } = host();
   bridge.saveConfig({ autoHideAfterAction: true });
   const fetch = vi.spyOn(bridge, 'fetchSnapshot');
   render(<App />);
-  const [push, pick] = api.onMainPush.mock.calls[0];
-  expect(push({ payload: 'VPS' })).toHaveLength(6);
-  const item = push({ payload: 'SM xg cn2' })[0];
-  expect(pick({ option: { text: item.text } })).toBe(true);
+  expect(api.onMainPush).not.toHaveBeenCalled();
+  bridge.consumePendingSelection = () => ({
+    serverId: String(buildMockSnapshot().rawServers[0].id), query: 'xg cn2', ts: Date.now(),
+  });
   enter('SM xg cn2');
   expect(screen.getByRole('dialog')).toHaveAccessibleName(/香港/);
   expect(api.setSubInputValue).toHaveBeenCalledWith('xg cn2');
@@ -238,11 +238,10 @@ it('marks initials and explains region, note, network and asset matches', () => 
   }
 });
 
-it('reveals hidden nodes through advanced settings and updates main push', () => {
+it('reveals hidden nodes through advanced settings', () => {
   const { bridge, api } = host();
   render(<App />);
-  const push = api.onMainPush.mock.calls[0][0];
-  expect(push({ payload: 'VPS 台北' })).toHaveLength(0);
+  expect(api.onMainPush).not.toHaveBeenCalled();
   click('已隐藏 1 台');
   fireEvent.click(screen.getByText('高级设置'));
   fireEvent.click(screen.getByLabelText('显示隐藏节点'));
@@ -250,7 +249,7 @@ it('reveals hidden nodes through advanced settings and updates main push', () =>
   expect(bridge.loadConfig().showHiddenServers).toBe(true);
   expect(cards()).toHaveLength(8);
   expect(screen.queryByText('已隐藏 1 台')).toBeNull();
-  expect(push({ payload: 'VPS 台北' })).toHaveLength(1);
+  expect(screen.getByRole('article', { name: /台北/ })).toBeVisible();
 });
 
 it('hides inactive filters in guide and supports clear and first down arrow', () => {
@@ -299,31 +298,26 @@ it.each(['baseUrl', 'apiToken'])('guides first entry without %s and keeps inline
   expect(screen.getByLabelText('CFSM 面板地址')).toBeVisible();
   expect(screen.getByLabelText('只读 API Token')).toBeVisible();
   expect(screen.getByRole('button', { name: '测试连接' })).toBeVisible();
-  expect(screen.getByRole('button', { name: '保存并开始搜索' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '保存并进入主页面' })).toBeVisible();
   click('设置');
   expect(screen.getByRole('dialog')).toBeVisible();
   expect(screen.getByLabelText('CFSM 面板地址')).toBeVisible();
   click('取消');
-  const [push, pick] = api.onMainPush.mock.calls[0];
-  const [option] = push({ payload: 'sm 日本' });
-  expect(option.text).toContain('未配置 CFSM');
-  expect(pick({ option: { text: option.text } })).toBe(true);
+  bridge.consumePendingSelection = () => ({ action: 'open-settings', query: '日本', ts: Date.now() });
   enter('sm 日本');
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.getByLabelText('只读 API Token')).toBeVisible();
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it('opens settings synchronously from a missing snapshot', () => {
-  const { bridge, api, enter } = host();
+it('opens search and loads cards from a missing snapshot', async () => {
+  const { bridge, enter } = host();
   vi.spyOn(bridge, 'loadSnapshot').mockReturnValue(null);
   render(<App />);
-  const [push, pick] = api.onMainPush.mock.calls[0];
-  const [option] = push({ payload: 'vps hk' });
-  expect(option.text).toContain('暂无节点缓存');
-  expect(pick({ option })).toBe(true);
+  bridge.consumePendingSelection = () => ({ action: 'open-search', query: 'hk', ts: Date.now() });
   enter('vps hk');
-  expect(screen.getByRole('dialog')).toHaveAccessibleName('插件设置');
+  expect(await screen.findByRole('article', { name: /香港/ })).toBeVisible();
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 it('shows a copyable error when startup fails', () => {
@@ -362,17 +356,76 @@ it('saves first-run credentials inline and starts the first sync', async () => {
   const { bridge, enter } = host();
   bridge.saveConfig({ baseUrl: '', apiToken: '' });
   const fetch = vi.spyOn(bridge, 'fetchSnapshot').mockResolvedValue({
-    ok: true, snapshot: null, notModified: false, latencyMs: 0, warnings: [],
+    ok: true, snapshot: buildMockSnapshot(), notModified: false, latencyMs: 0, warnings: [],
   });
   render(<App />);
   enter('VPS');
-  fireEvent.change(screen.getByLabelText('CFSM 面板地址'), { target: { value: 'https://panel.example.com' } });
+  const open = vi.spyOn(bridge, 'openExternal').mockReturnValue({ ok: true, url: '' });
+  const apply = screen.getByRole('button', { name: '一键申请只读 Token ↗' });
+  let save = screen.getByRole('button', { name: '保存并进入主页面' });
+  expect(apply).toBeDisabled();
+  expect(save).toBeDisabled();
+  const address = screen.getByLabelText('CFSM 面板地址');
+  fireEvent.change(address, { target: { value: 'ftp://example.com' } });
+  expect(apply).toBeDisabled();
+  fireEvent.change(address, { target: { value: 'https://panel.example.com/' } });
+  fireEvent.click(apply);
+  expect(open).toHaveBeenCalledWith('https://panel.example.com/admin?tab=api_tokens&action=create_token&scope=read&name=uTools%20CFSM');
   fireEvent.change(screen.getByLabelText('只读 API Token'), { target: { value: 'demo' } });
   click('设置');
   click('取消');
   expect(screen.getByLabelText('只读 API Token')).toHaveValue('demo');
-  await act(async () => { click('保存并开始搜索'); });
+  expect(save).toBeDisabled();
+  save = screen.getByRole('button', { name: '保存并进入主页面' });
+  fireEvent.submit(save.closest('form')!);
+  expect(fetch).not.toHaveBeenCalled();
+  for (const [label, value] of [['CFSM 面板地址', 'https://panel.example.com'], ['只读 API Token', 'updated'], ['User-Agent', 'test-agent']]) {
+    await act(async () => { click('测试连接'); });
+    expect(save).toBeEnabled();
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    expect(save).toBeDisabled();
+  }
+  await act(async () => { click('测试连接'); });
+  await act(async () => { click('保存并进入主页面'); });
+  expect(cards()).toHaveLength(7);
   expect(bridge.loadConfig().baseUrl).toBe('https://panel.example.com');
   expect(fetch).toHaveBeenCalledWith({ force: true });
   expect(screen.queryByText(/首次接入/)).toBeNull();
+});
+
+it('allows preference changes but gates changed credentials in settings', async () => {
+  const { bridge } = host();
+  const open = vi.spyOn(bridge, 'openExternal').mockReturnValue({ ok: true, url: '' });
+  vi.spyOn(bridge, 'testConnection').mockResolvedValueOnce({
+    ok: false, httpStatus: 403, errorCode: 'AUTH_FAILED', latencyMs: 1, serverCount: 0, onlineCount: 0, message: '',
+  });
+  render(<App />);
+  click('设置');
+  const save = screen.getByRole('button', { name: '保存设置' });
+  fireEvent.change(screen.getByLabelText('主题模式'), { target: { value: 'dark' } });
+  expect(save).toBeEnabled();
+  click('一键申请只读 Token ↗');
+  expect(open).toHaveBeenCalledWith('https://panel.example.com/admin?tab=api_tokens&action=create_token&scope=read&name=uTools%20CFSM');
+  fireEvent.change(screen.getByLabelText('只读 API Token'), { target: { value: 'updated' } });
+  expect(save).toBeDisabled();
+  await act(async () => { click('测试连接'); });
+  expect(screen.getByLabelText('User-Agent').closest('details')).toHaveAttribute('open');
+  expect(save).toBeDisabled();
+  await act(async () => { click('测试连接'); });
+  expect(save).toBeEnabled();
+  fireEvent.change(screen.getByLabelText('User-Agent'), { target: { value: 'changed' } });
+  expect(save).toBeDisabled();
+});
+
+it('opens a choice made before React mounted even if enter was already dispatched', () => {
+  const { bridge } = host();
+  const snapshot = buildMockSnapshot();
+  bridge.consumePendingSelection = () => ({
+    serverId: String(snapshot.rawServers[1].id), action: 'select-server', query: '日本', ts: Date.now(),
+  });
+  const save = bridge.saveSearchCache = vi.fn();
+  render(<App />);
+  expect(screen.getByRole('dialog')).toHaveAccessibleName(/东京/);
+  expect(screen.getByRole('article', { name: /东京/ })).toHaveAttribute('aria-current', 'true');
+  expect(save.mock.calls[0][0]).toHaveLength(8);
 });

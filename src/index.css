@@ -690,3 +690,7 @@ mark {
   margin-top: 4px;
   padding-top: 10px;
 }
+.applyToken {
+  background: var(--soft);
+  color: var(--accent);
+}

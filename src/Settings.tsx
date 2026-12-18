@@ -1,7 +1,8 @@
 import { useState, useRef, useLayoutEffect, type ReactNode } from 'react';
 import { X, Eye, EyeOff, ShieldCheck, Settings2 } from 'lucide-react';
 import { getBridge, isMockBridge } from './lib/mockBridge';
-import type { PluginConfig, BridgeErrorCode } from './types/cfsm';
+import { buildTokenApplyUrl } from './lib/format';
+import type { PluginConfig, BridgeErrorCode, TestConnectionResult } from './types/cfsm';
 
 export const themes = { system: '跟随系统', light: '浅色', dark: '深色' };
 export const actions = {
@@ -98,19 +99,43 @@ export function Settings({
   const [testing, test] = useState(false);
   const [error, fail] = useState('');
   const [info, report] = useState('');
+  const uaSection = useRef<HTMLDetailsElement>(null);
+  const [testedCredentialKey, setTestedKey] = useState('');
+  const [testResult, setTestResult] = useState<TestConnectionResult>();
+  const applyUrl = buildTokenApplyUrl(draft.baseUrl);
+  const currentCredentialKey = [
+    draft.baseUrl.trim().replace(/\/+$/, ''), draft.apiToken.trim(), draft.customUserAgent.trim(),
+  ].join('\n');
+  const credentials = ['baseUrl', 'apiToken', 'customUserAgent'] as const;
+  const requiresTest = inline || !config.baseUrl || !config.apiToken ||
+    credentials.some((key) => draft[key] !== config[key]);
+  const locked = requiresTest && (testedCredentialKey !== currentCredentialKey || !testResult?.ok);
+  const disabled = testing || busy || locked || !applyUrl || !draft.apiToken.trim();
   function patch(part: Partial<PluginConfig>) {
+    if (credentials.some((key) => key in part)) {
+      setTestedKey('');
+      setTestResult(undefined);
+    }
     set({ ...draft, ...part });
     fail('');
     report('');
   }
   async function connect() {
+    if (!applyUrl) return fail('请先填写有效的 CFSM 面板地址');
+    setTestResult(undefined);
     test(true);
     fail('');
     report('');
     try {
       const r = await getBridge().testConnection(draft);
-      if (r.ok) report(`连接成功 · ${r.latencyMs} ms · ${r.serverCount} 台节点 / ${r.onlineCount} 台在线`);
-      else fail(hint(r.errorCode));
+      setTestResult(r);
+      if (r.ok) {
+        setTestedKey(currentCredentialKey);
+        report(`连接成功 · ${r.latencyMs} ms · ${r.serverCount} 台节点 / ${r.onlineCount} 台在线`);
+      } else if (r.errorCode === 'WAF_BLOCKED' || r.httpStatus === 403) {
+        if (uaSection.current) uaSection.current.open = true;
+        fail(hint(r.errorCode) + '。请填写站点放行的 User-Agent 后重测。');
+      } else fail(hint(r.errorCode));
     } catch {
       fail(hint());
     } finally {
@@ -122,7 +147,7 @@ export function Settings({
       autoComplete="off"
       onSubmit={(e) => {
         e.preventDefault();
-        if (!draft.apiToken.trim() || !draft.baseUrl.trim()) return fail(hint('CONFIG_MISSING'));
+        if (disabled) return;
         const result = getBridge().saveConfig(draft);
         if (result.ok) saved(result.config);
         else fail(hint(result.errorCode));
@@ -165,6 +190,29 @@ export function Settings({
               {visible ? <EyeOff /> : <Eye />}
             </button>
           </div>
+          <div className="row">
+            <button
+              type="button"
+              className="applyToken"
+              disabled={!applyUrl}
+              onClick={() => {
+                const result = getBridge().openExternal(applyUrl);
+                if (!result.ok) fail(hint(result.errorCode));
+              }}
+            >一键申请只读 Token ↗</button>
+            {!applyUrl && <small>请先填写有效的 CFSM 面板地址</small>}
+          </div>
+          <details ref={uaSection}>
+            <summary>高级：自定义 User-Agent</summary>
+            <label>
+              User-Agent
+              <input
+                maxLength={160}
+                value={draft.customUserAgent}
+                onChange={(e) => patch({ customUserAgent: e.target.value })}
+              />
+            </label>
+          </details>
           {!inline && (
             <>
               <div className="row">
@@ -198,13 +246,6 @@ export function Settings({
                     onChange={(e) => patch({ showHiddenServers: e.target.checked })}
                   />
                   显示隐藏节点
-                </label>
-                <label>
-                  User-Agent
-                  <input
-                    value={draft.customUserAgent}
-                    onChange={(e) => patch({ customUserAgent: e.target.value })}
-                  />
                 </label>
                 <div className="row">
                   {(['refreshCooldownSec', 'ddnsRefreshIntervalSec'] as const).map((key, i) => (
@@ -246,14 +287,15 @@ export function Settings({
       ) : (
         info && <p role="status">{info}</p>
       )}
+      {locked && !error && <p>请先点击「测试连接」，验证通过后再保存。</p>}
       <footer>
         <button type="button" disabled={testing} onClick={connect}>
           {testing ? '测试中…' : '测试连接'}
         </button>
         {!inline && <button type="button" onClick={close}>取消</button>}
         {inline && back && <button type="button" onClick={back}>返回节点</button>}
-        <button disabled={testing || busy} className="primary">
-          {inline ? '保存并开始搜索' : '保存设置'}
+        <button disabled={disabled} className="primary">
+          {inline ? '保存并进入主页面' : '保存设置'}
         </button>
       </footer>
     </form>
@@ -266,9 +308,9 @@ export function Settings({
           <button aria-label="设置" title="高级设置" onClick={advanced}><Settings2 /></button>
         </header>
         <ol>
-          <li>在 CFSM 后台签发只读 API Token（scope: read）。</li>
-          <li>填写面板地址与只读 Token。</li>
-          <li>点击「测试连接」，成功后选择「保存并开始搜索」。</li>
+          <li>填写 CFSM 面板地址。</li>
+          <li>一键申请只读 Token，复制后粘贴到下方。</li>
+          <li>点击「测试连接」，成功后选择「保存并进入主页面」。</li>
         </ol>
         {form}
       </section>

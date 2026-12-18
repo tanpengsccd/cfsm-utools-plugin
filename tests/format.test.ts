@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildTokenApplyUrl,
   formatBytes,
   formatExpiryText,
   formatMb,
@@ -66,4 +67,14 @@ describe('src/lib/format', () => {
     expect(formatSshCommand({ host: '192.0.2.11', port: 22 })).toBe('ssh 192.0.2.11');
     expect(formatSshCommand({})).toBe('');
   });
+});
+
+it('builds read-only token links under the normalized panel path', () => {
+  for (const protocol of ['http', 'https']) {
+    expect(buildTokenApplyUrl(protocol + '://example.com/panel///')).toBe(
+      protocol + '://example.com/panel/admin?tab=api_tokens&action=create_token&scope=read&name=uTools%20CFSM',
+    );
+  }
+  for (const invalid of ['', 'ftp://example.com', 'https:abc', 'https://', 'https://user@example.com', 'https://example.com?q=1'])
+    expect(buildTokenApplyUrl(invalid)).toBe('');
 });

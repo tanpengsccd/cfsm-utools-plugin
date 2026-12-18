@@ -288,3 +288,16 @@ export function resolveProviderPanelUrl(
 ): string {
   return server.assetMeta.panelUrl || server.assetMeta.renewalUrl || '';
 }
+
+export function buildTokenApplyUrl(baseUrl: string): string {
+  const value = baseUrl.trim();
+  if (!/^https?:\/\/[^/\s]/i.test(value) || /[?#\\\u0000-\u001f]/.test(value) || value.length > 512) return '';
+  try {
+    const url = new URL(value);
+    if (url.username || url.password) return '';
+    const base = url.origin + url.pathname.replace(/\/+$/, '');
+    return base + '/admin?tab=api_tokens&action=create_token&scope=read&name=uTools%20CFSM';
+  } catch {
+    return '';
+  }
+}

@@ -196,6 +196,7 @@ export interface PluginConfig {
 }
 
 export interface CachedSnapshot {
+  searchIndex?: unknown[];
   schemaVersion: number;
   sourceBaseUrl: string;
   fetchedAt: number;
@@ -281,16 +282,6 @@ export interface PlatformInfo {
   isDarkColors: boolean;
   isDev: boolean;
   localDataPath: string;
-}
-
-export interface CfsmMainPushItem {
-  icon?: string;
-  text: string;
-  title?: string;
-  serverId?: string;
-  serverName?: string;
-  ip?: string;
-  action?: 'select-server' | 'open-settings';
 }
 
 export interface FleetStats {
