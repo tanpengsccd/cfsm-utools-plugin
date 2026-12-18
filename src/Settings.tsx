@@ -1,8 +1,8 @@
 import { useState, useRef, useLayoutEffect, type ReactNode } from 'react';
 import { X, Eye, EyeOff, ShieldCheck, Settings2 } from 'lucide-react';
-import { getBridge, isMockBridge } from './lib/mockBridge';
+import { getBridge, isMockBridge, validateProxyUrl } from './lib/mockBridge';
 import { buildTokenApplyUrl } from './lib/format';
-import type { PluginConfig, BridgeErrorCode, TestConnectionResult } from './types/cfsm';
+import type { PluginConfig, BridgeErrorCode, ClearCacheResult, TestConnectionResult } from './types/cfsm';
 
 export const themes = { system: '跟随系统', light: '浅色', dark: '深色' };
 export const actions = {
@@ -30,6 +30,17 @@ const hints: Record<BridgeErrorCode, string> = {
   UNAVAILABLE: '当前环境暂不支持此操作',
 };
 export const hint = (code?: BridgeErrorCode | null) => hints[code ?? 'NETWORK_ERROR'];
+
+const credentials = ['baseUrl', 'apiToken', 'customUserAgent', 'proxyMode', 'proxyUrl', 'requestTimeoutSec'] as const;
+
+export function connectionError(r: Partial<TestConnectionResult>) {
+  return [
+    r.message || hint(r.errorCode),
+    r.httpStatus && !r.message?.includes(`HTTP ${r.httpStatus}`) && `HTTP ${r.httpStatus}`,
+    r.routeLabel && `走线：${r.routeLabel}`,
+    r.errorCode === 'TIMEOUT' && '请检查网络代理设置',
+  ].filter(Boolean).join(' · ');
+}
 
 export function Modal({
   title,
@@ -83,7 +94,6 @@ export function Settings({
   close,
   saved,
   clear,
-  busy,
   toast,
 }: {
   inline: boolean;
@@ -93,55 +103,99 @@ export function Settings({
   config: PluginConfig;
   close: () => void;
   saved: (c: PluginConfig) => void;
-  clear: () => boolean;
-  busy: boolean;
+  clear: () => ClearCacheResult;
 }) {
   const [draft, set] = useState(config);
   const [visible, reveal] = useState(false);
   const [testing, test] = useState(false);
   const [error, fail] = useState('');
   const [info, report] = useState('');
-  const uaSection = useRef<HTMLDetailsElement>(null);
+  const bridge = getBridge();
+  const network = useRef<HTMLDetailsElement>(null);
+  const activeTest = useRef<symbol | null>(null);
+  const [proxyStatus, setProxyStatus] = useState('正在检测系统代理…');
+  const [highlight, setHighlight] = useState(false);
+  useLayoutEffect(() => {
+    if (highlight) network.current?.scrollIntoView?.({ block: 'start' });
+  }, [highlight, inline]);
+  useLayoutEffect(() => {
+    let current = true;
+    bridge.getSystemProxyInfo().then((info) => {
+      if (current) setProxyStatus(info.detected ? `系统代理：${info.proxyUrl}` : '未检测到系统代理，将直连');
+    }, () => {
+      if (current) setProxyStatus('系统代理检测失败');
+    });
+    return () => { current = false; };
+  }, [bridge, inline]);
+  useLayoutEffect(() => () => {
+    if (activeTest.current) {
+      activeTest.current = null;
+      bridge.cancelTestConnection();
+    }
+  }, [bridge]);
   const [testedCredentialKey, setTestedKey] = useState('');
-  const [testResult, setTestResult] = useState<TestConnectionResult>();
   const applyUrl = buildTokenApplyUrl(draft.baseUrl);
-  const currentCredentialKey = [
-    draft.baseUrl.trim().replace(/\/+$/, ''), draft.apiToken.trim(), draft.customUserAgent.trim(),
-  ].join('\n');
-  const credentials = ['baseUrl', 'apiToken', 'customUserAgent'] as const;
+  const currentCredentialKey = JSON.stringify(credentials.map((key) => draft[key]));
+  const proxy = validateProxyUrl(draft.proxyUrl);
+  const proxyError = draft.proxyMode !== 'custom' ? '' :
+    !proxy.ok ? proxy.message : !proxy.value ? '请填写代理地址' : '';
+  const seconds = draft.requestTimeoutSec;
+  const timeoutError = !Number.isInteger(seconds) || seconds < 3 || seconds > 30;
   const requiresTest = inline || !config.baseUrl || !config.apiToken ||
     credentials.some((key) => draft[key] !== config[key]);
-  const locked = requiresTest && (testedCredentialKey !== currentCredentialKey || !testResult?.ok);
-  const disabled = testing || busy || locked || !applyUrl || !draft.apiToken.trim();
+  const locked = requiresTest && testedCredentialKey !== currentCredentialKey;
+  const disabled = testing || !!proxyError || timeoutError || locked || !applyUrl || !draft.apiToken.trim();
   function patch(part: Partial<PluginConfig>) {
     if (credentials.some((key) => key in part)) {
       setTestedKey('');
-      setTestResult(undefined);
+      setHighlight(false);
     }
     set({ ...draft, ...part });
     fail('');
     report('');
   }
+  function cancelTest() {
+    activeTest.current = null;
+    test(false);
+    report('已取消连接测试');
+    bridge.cancelTestConnection();
+  }
+  function revealNetwork() {
+    setHighlight(true);
+    if (network.current) network.current.open = true;
+  }
   async function connect() {
+    if (proxyError || timeoutError) return revealNetwork();
     if (!applyUrl) return fail('请先填写有效的 CFSM 面板地址');
-    setTestResult(undefined);
+    const id = Symbol();
+    activeTest.current = id;
+    setTestedKey('');
+    setHighlight(false);
     test(true);
     fail('');
     report('');
     try {
-      const r = await getBridge().testConnection(draft);
-      setTestResult(r);
+      const r = await bridge.testConnection(draft);
+      if (activeTest.current !== id) return;
       if (r.ok) {
         setTestedKey(currentCredentialKey);
-        report(`连接成功 · ${r.latencyMs} ms · ${r.serverCount} 台节点 / ${r.onlineCount} 台在线`);
-      } else if (r.errorCode === 'WAF_BLOCKED' || r.httpStatus === 403) {
-        if (uaSection.current) uaSection.current.open = true;
-        fail(hint(r.errorCode) + '。请填写站点放行的 User-Agent 后重测。');
-      } else fail(hint(r.errorCode));
+        const route = r.routeLabel ? ` · 走线：${r.routeLabel}` : '';
+        report(`连接成功 · ${r.latencyMs} ms · ${r.serverCount} 台节点 / ${r.onlineCount} 台在线${route}`);
+      } else {
+        if (r.httpStatus === 403 || ['TIMEOUT', 'NETWORK_ERROR', 'INVALID_PROXY', 'WAF_BLOCKED'].includes(r.errorCode ?? ''))
+          revealNetwork();
+        fail(connectionError(r));
+      }
     } catch {
-      fail(hint());
+      if (activeTest.current === id) {
+        revealNetwork();
+        fail(hint());
+      }
     } finally {
-      test(false);
+      if (activeTest.current === id) {
+        activeTest.current = null;
+        test(false);
+      }
     }
   }
   const form = (
@@ -150,9 +204,9 @@ export function Settings({
       onSubmit={(e) => {
         e.preventDefault();
         if (disabled) return;
-        const result = getBridge().saveConfig(draft);
+        const result = bridge.saveConfig(draft);
         if (result.ok) saved(result.config);
-        else fail(hint(result.errorCode));
+        else fail(result.message || hint(result.errorCode));
       }}
     >
       <div className="scroll">
@@ -198,14 +252,51 @@ export function Settings({
               className="applyToken"
               disabled={!applyUrl}
               onClick={() => {
-                const result = getBridge().openExternal(applyUrl);
-                if (!result.ok) fail(hint(result.errorCode));
+                const result = bridge.openExternal(applyUrl);
+                if (!result.ok) fail(result.message || hint(result.errorCode));
               }}
             >一键申请只读 Token ↗</button>
             {!applyUrl && <small>请先填写有效的 CFSM 面板地址</small>}
           </div>
-          <details ref={uaSection}>
-            <summary>高级：自定义 User-Agent</summary>
+          <details ref={network} className={highlight ? 'network attention' : 'network'}>
+            <summary>
+              网络代理与高级设置
+              <small title={proxyStatus}>
+                {draft.proxyMode === 'system' ? proxyStatus : proxyStatus.replace('，将直连', '')}
+              </small>
+            </summary>
+            {highlight && <p className="bad">请检查网络代理或填写站点放行的自定义 User-Agent 后重测。</p>}
+            <div className="row">
+              <label>
+                网络代理
+                <select value={draft.proxyMode} onChange={(e) => {
+                  const proxyMode = e.target.value as PluginConfig['proxyMode'];
+                  patch({ proxyMode, proxyUrl: proxy.ok ? draft.proxyUrl : '' });
+                }}>
+                  <option value="system">跟随系统代理（默认）</option>
+                  <option value="custom">自定义代理</option>
+                  <option value="direct">直连</option>
+                </select>
+              </label>
+              <label>
+                请求超时（秒）
+                <input type="number" required min={3} max={30} value={seconds || ''}
+                  onChange={(e) => {
+                    const requestTimeoutSec = Number(e.target.value);
+                    patch({ requestTimeoutSec, requestTimeoutMs: requestTimeoutSec * 1000 });
+                  }} />
+              </label>
+            </div>
+            {timeoutError && <p className="bad">请求超时须为 3–30 秒的整数</p>}
+            {draft.proxyMode === 'custom' && (
+              <label>
+                代理地址
+                <input required maxLength={512} value={draft.proxyUrl}
+                  placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"
+                  onChange={(e) => patch({ proxyUrl: e.target.value })} />
+              </label>
+            )}
+            {proxyError && <p className="bad">{proxyError}</p>}
             <label>
               User-Agent
               <input
@@ -267,12 +358,12 @@ export function Settings({
                 <button
                   className="bad"
                   type="button"
-                  disabled={busy}
                   onClick={() => {
                     report('');
                     fail('');
-                    if (clear()) report('已清除本地快照缓存');
-                    else fail(hint('STORAGE_ERROR'));
+                    const result = clear();
+                    if (result.ok) report('已清除本地快照缓存');
+                    else fail(result.message || hint(result.errorCode ?? 'STORAGE_ERROR'));
                   }}
                 >
                   清除本地快照缓存
@@ -289,11 +380,14 @@ export function Settings({
       ) : (
         info && <p role="status">{info}</p>
       )}
-      {locked && !error && <p>请先点击「测试连接」，验证通过后再保存。</p>}
+      {locked && !error && !info && !testing && <p>请先点击「测试连接」，验证通过后再保存。</p>}
       <footer>
-        <button type="button" disabled={testing} onClick={connect}>
-          {testing ? '测试中…' : '测试连接'}
-        </button>
+        {testing ? (
+          <>
+            <button type="button" onClick={cancelTest}>取消测试</button>
+            <span>测试中（最多 {seconds}s）…</span>
+          </>
+        ) : <button type="button" onClick={connect}>测试连接</button>}
         {!inline && <button type="button" onClick={close}>取消</button>}
         {inline && back && <button type="button" onClick={back}>返回节点</button>}
         <button disabled={disabled} className="primary">

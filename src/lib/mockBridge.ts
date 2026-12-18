@@ -41,7 +41,7 @@ const DEFAULT_MOCK_CONFIG: PluginConfig = {
   compactCards: false,
 };
 
-function validateMockProxyUrl(raw: string): { ok: true; value: string; sanitized: string } | { ok: false; message: string } {
+export function validateProxyUrl(raw: string): { ok: true; value: string; sanitized: string } | { ok: false; message: string } {
   if (/[\u0000-\u001f\u007f]/.test(raw)) {
     return { ok: false, message: '代理地址包含非法控制字符' };
   }
@@ -53,6 +53,9 @@ function validateMockProxyUrl(raw: string): { ok: true; value: string; sanitized
     return { ok: false, message: '代理地址长度不能超过 512 个字符' };
   }
   try {
+    if (!/^[a-z0-9]+:\/\//i.test(trimmed)) {
+      return { ok: false, message: '请填写完整代理地址，包含 http://、https://、socks5:// 或 socks5h://' };
+    }
     const parsed = new URL(trimmed);
     if (!ALLOWED_MOCK_PROXY_PROTOCOLS.has(parsed.protocol)) {
       return { ok: false, message: '代理地址仅支持 http://、https://、socks5:// 或 socks5h:// 协议' };
@@ -82,7 +85,7 @@ function normalizeMockConfig(raw: Partial<PluginConfig> | null | undefined): Plu
   const requestTimeoutSec = Number.isFinite(timeoutSecRaw)
     ? Math.max(3, Math.min(30, Math.round(timeoutSecRaw)))
     : DEFAULT_MOCK_CONFIG.requestTimeoutSec;
-  const checkedProxy = validateMockProxyUrl(String(merged.proxyUrl ?? ''));
+  const checkedProxy = validateProxyUrl(String(merged.proxyUrl ?? ''));
   const proxyUrl = checkedProxy.ok ? checkedProxy.value : '';
   let proxyMode: ProxyMode = ALLOWED_MOCK_PROXY_MODES.has(merged.proxyMode) ? merged.proxyMode : 'system';
   if (proxyMode === 'custom' && !proxyUrl) proxyMode = 'system';
@@ -932,7 +935,7 @@ export function createMockBridge(): CfsmBridge {
         return { ok: false, errorCode: 'INVALID_CONFIG', message: '代理模式仅支持 system、direct 或 custom' };
       }
 
-      const checkedProxy = validateMockProxyUrl(
+      const checkedProxy = validateProxyUrl(
         partial.proxyUrl !== undefined ? String(partial.proxyUrl) : memoryConfig.proxyUrl,
       );
       if (!checkedProxy.ok) {
@@ -1003,7 +1006,7 @@ export function createMockBridge(): CfsmBridge {
       writeLocalStorageJson(MOCK_STORAGE_SNAPSHOT_KEY, fresh);
 
       const routeLabel = memoryConfig.proxyMode === 'custom' && memoryConfig.proxyUrl
-        ? `自定义代理 ${(validateMockProxyUrl(memoryConfig.proxyUrl) as { ok: true; sanitized: string }).sanitized || memoryConfig.proxyUrl}`
+        ? `自定义代理 ${(validateProxyUrl(memoryConfig.proxyUrl) as { ok: true; sanitized: string }).sanitized || memoryConfig.proxyUrl}`
         : '直连';
 
       return {
@@ -1066,7 +1069,7 @@ export function createMockBridge(): CfsmBridge {
       const rawProxy = candidate.proxyUrl ?? memoryConfig.proxyUrl;
       let routeLabel = '直连';
       if (mode === 'custom') {
-        const checked = validateMockProxyUrl(rawProxy);
+        const checked = validateProxyUrl(rawProxy);
         if (!checked.ok || !checked.value) {
           return {
             ok: false,

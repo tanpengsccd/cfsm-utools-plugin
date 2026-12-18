@@ -26,7 +26,7 @@ import {
 } from './lib/format';
 import type { PluginConfig, QuickFilterKey, SortKey, DefaultActionKey } from './types/cfsm';
 import type { PendingSelection } from './types/bridge';
-import { Settings, actions, themes, hint } from './Settings';
+import { Settings, actions, themes, hint, connectionError } from './Settings';
 import { Card, Detail, type Run } from './Server';
 const placeholder = '搜节点名 / 拼音 / 分组 / IP / DDNS / 厂商 / 备注...';
 const sorts = {
@@ -124,6 +124,7 @@ function Dashboard() {
   const timer = useRef<number>(undefined),
     hidden = useRef(false),
     pending = useRef(false);
+  const refreshSeqRef = useRef(0);
   const grid = useRef<HTMLDivElement>(null);
   const allNodes = useMemo(() => normalizeSnapshot(snapshot), [snapshot]);
   const nodes = useMemo(
@@ -178,13 +179,15 @@ function Dashboard() {
     expand(false);
   }
   async function refresh(force: boolean) {
-    if (hidden.current || pending.current) return;
+    if (!force && (hidden.current || pending.current)) return;
+    const seq = ++refreshSeqRef.current;
     pending.current = true;
     loading(true);
     mark(false);
     fail('');
     try {
       const r = await bridge.fetchSnapshot({ force });
+      if (seq !== refreshSeqRef.current) return;
       if (r.ok) {
         if (r.snapshot) {
           if (focusedId.current) select(focusedId.current);
@@ -200,12 +203,14 @@ function Dashboard() {
               .join(' · '),
           );
         else if (force) notify(r.notModified ? '304 未变更' : '已更新节点快照');
-      } else fail(hint(r.errorCode));
+      } else fail(connectionError(r));
     } catch {
-      fail(hint());
+      if (seq === refreshSeqRef.current) fail(hint());
     } finally {
-      pending.current = false;
-      loading(false);
+      if (seq === refreshSeqRef.current) {
+        pending.current = false;
+        loading(false);
+      }
     }
   }
   function saved(c: PluginConfig) {
@@ -220,7 +225,7 @@ function Dashboard() {
       bridge.clearCache();
     }
     if (!ready(config) || !snapshot) setupSearch('', false);
-    if (changed || !snapshot?.rawServers.length) void refresh(true);
+    void refresh(true);
   }
   const run: Run = async (n, key, value) => {
     if (key === 'details') {
@@ -231,7 +236,7 @@ function Dashboard() {
       let message = '';
       if (key === 'open-panel' || key === 'link') {
         const r = bridge.openExternal(value || resolveServerPanelUrl(n, config.baseUrl));
-        if (!r.ok) return notify(hint(r.errorCode));
+        if (!r.ok) return notify(r.message || hint(r.errorCode));
         message = '已打开链接';
       } else if (key === 'open-ssh') {
         const r = await bridge.openSshTerminal(resolveSshTarget(n, config.preferredIpVersion));
@@ -305,9 +310,9 @@ function Dashboard() {
   });
   const registered = useRef(false);
   useLayoutEffect(() => {
+    bridge.ensureMainPush?.();
     if (!u || registered.current) return;
     registered.current = true;
-    bridge.ensureMainPush?.();
     // 冷启动时，选择和进入事件可能都早于 React 挂载。
     let early = bridge.consumePendingSelection?.();
     if (early) latest.current('cfsm-search', 'regex', early.query, early);
@@ -325,7 +330,7 @@ function Dashboard() {
       configure(false);
       expand(false);
     });
-  }, [u]);
+  }, [bridge, u]);
   useEffect(() => {
     const media = window.matchMedia?.('(prefers-color-scheme: dark)');
     const sync = () => setDark(dark());
@@ -464,7 +469,7 @@ function Dashboard() {
             <button
               title="强制刷新 · ⌘R"
               aria-label="强制刷新"
-              disabled={busy || !ready(config)}
+              disabled={!ready(config)}
               onClick={() => refresh(true)}
             >
               <RefreshCw className={busy ? 'spin' : ''} />
@@ -478,7 +483,7 @@ function Dashboard() {
                 if (result.ok) {
                   setConfig(result.config);
                   notify(themes[theme]);
-                } else notify(hint(result.errorCode));
+                } else notify(result.message || hint(result.errorCode));
               }}
             >
               <Theme />
@@ -569,14 +574,17 @@ function Dashboard() {
           config={config}
           saved={saved}
           close={() => configure(false)}
-          busy={busy}
           clear={() => {
-            if (!bridge.clearCache().ok) return false;
+            const result = bridge.clearCache();
+            if (!result.ok) return result;
+            ++refreshSeqRef.current;
+            pending.current = false;
+            loading(false);
             cache(null);
             reset();
             fail('');
             mark(false);
-            return true;
+            return result;
           }}
         />
       )}

@@ -15,6 +15,12 @@ body {
   --green: #11a489;
   --danger: #c12d52;
   --amber: #a35a08;
+  --active-bg: rgba(8, 117, 102, 0.11);
+  --danger-bg: rgba(193, 45, 82, 0.11);
+  --warn-bg: rgba(163, 90, 8, 0.11);
+  --selection-ring: rgba(17, 164, 137, 0.19);
+  --error-bg: rgba(193, 45, 82, 0.08);
+  --scroll-thumb: rgba(88, 102, 120, 0.48);
 }
 html,
 body {
@@ -22,6 +28,7 @@ body {
   color: var(--text);
 }
 .app {
+  height: 100vh;
   height: 100dvh;
   display: flex;
   flex-direction: column;
@@ -47,6 +54,12 @@ body {
   --green: #35baa3;
   --danger: #ff829d;
   --amber: #f3ba67;
+  --active-bg: rgba(86, 217, 191, 0.11);
+  --danger-bg: rgba(255, 130, 157, 0.11);
+  --warn-bg: rgba(243, 186, 103, 0.11);
+  --selection-ring: rgba(53, 186, 163, 0.19);
+  --error-bg: rgba(255, 130, 157, 0.08);
+  --scroll-thumb: rgba(167, 179, 195, 0.48);
 }
 button,
 input,
@@ -119,10 +132,15 @@ mark {
   white-space: nowrap;
 }
 small.bad,
-small.warn,
+button.bad[aria-pressed='true'] {
+  background: var(--danger-bg);
+}
+small.warn {
+  background: var(--warn-bg);
+}
 button[aria-pressed='true'],
 mark {
-  background: color-mix(in srgb, currentColor 11%, transparent);
+  background: var(--active-bg);
 }
 mark {
   font: inherit;
@@ -218,7 +236,6 @@ main {
   padding: 11px 12px;
   scroll-padding: 10px;
   outline: none !important;
-  scrollbar-width: thin;
 }
 article {
   background: var(--panel);
@@ -235,7 +252,7 @@ article:hover {
 }
 article[aria-current='true'] {
   border-color: var(--green);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 19%, transparent);
+  box-shadow: 0 0 0 2px var(--selection-ring);
 }
 header strong,
 .address,
@@ -380,12 +397,13 @@ h2 {
 .banner {
   padding: 4px 15px;
   justify-content: space-between;
-  background: color-mix(in srgb, currentColor 8%, transparent);
+  background: var(--error-bg);
 }
 dialog {
   padding: 0;
   width: min(470px, 95vw);
   border-radius: 14px;
+  max-height: 96vh;
   max-height: 96dvh;
   background: var(--panel);
   box-shadow: 0 18px 70px #06132436;
@@ -401,6 +419,7 @@ fieldset {
   min-height: 0;
 }
 .sheet {
+  max-height: 95vh;
   max-height: 95dvh;
 }
 dialog header,
@@ -421,7 +440,6 @@ form footer button:first-child {
 .scroll {
   overflow: auto;
   padding: 0 20px;
-  scrollbar-width: thin;
 }
 fieldset {
   border: none;
@@ -477,6 +495,7 @@ details > * + * {
 .drawer {
   margin: 0 0 0 auto;
   max-height: none;
+  height: 100vh;
   height: 100dvh;
   border-radius: 14px 0 0 14px;
 }
@@ -669,6 +688,9 @@ mark {
 }
 .onboarding {
   margin: auto;
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
   width: 500px;
   padding: 16px 24px;
   overflow: auto;
@@ -693,4 +715,45 @@ mark {
 .applyToken {
   background: var(--soft);
   color: var(--accent);
+}
+
+main,
+.scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) var(--bg);
+}
+:is(main, .scroll, .strip)::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+:is(main, .scroll, .strip)::-webkit-scrollbar-track {
+  background: var(--bg);
+}
+:is(main, .scroll, .strip)::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 8px;
+}
+.strip::-webkit-scrollbar {
+  display: none;
+}
+.network summary small {
+  float: right;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.network.attention summary {
+  background: var(--warn-bg);
+  color: var(--amber);
+}
+form > p,
+.banner {
+  overflow-wrap: anywhere;
+}
+.onboarding form > p {
+  margin: 6px 0;
+}
+.onboarding fieldset {
+  gap: 8px;
+  margin-bottom: 6px;
 }

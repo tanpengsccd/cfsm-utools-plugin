@@ -22,6 +22,8 @@ export default defineConfig({
     strictPort: true,
   },
   build: {
+    target: 'chrome108',
+    cssTarget: 'chrome108',
     outDir: 'dist',
     modulePreload: false,
     cssCodeSplit: false,

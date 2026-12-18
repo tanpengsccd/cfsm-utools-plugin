@@ -105,7 +105,7 @@ it('tests draft credentials, explains WAF and persists theme and default action'
   expect(await screen.findByRole('alert')).toHaveTextContent('WAF');
   fireEvent.change(screen.getByLabelText('主题模式'), { target: { value: 'dark' } });
   fireEvent.change(screen.getByLabelText('默认回车动作'), { target: { value: 'details' } });
-  click('保存设置');
+  await act(async () => { click('保存设置'); });
   expect(bridge.loadConfig()).toMatchObject({ theme: 'dark', defaultAction: 'details' });
   expect(document.querySelector('.app')).toHaveAttribute('data-theme', 'dark');
   expect(document.documentElement.style.colorScheme).toBe('dark');
@@ -186,7 +186,7 @@ it('preserves subinput and selection on silent 304 and stops timers on exit', as
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
-it('shows onboarding with no credentials and handles settings entry', () => {
+it('shows onboarding with no credentials and handles settings entry', async () => {
   const { bridge, enter } = host();
   bridge.saveConfig({ apiToken: '' });
   const fetch = vi.spyOn(bridge, 'fetchSnapshot');
@@ -196,9 +196,10 @@ it('shows onboarding with no credentials and handles settings entry', () => {
   enter('SM设置', 'cfsm-settings');
   expect(screen.getByRole('dialog')).toBeVisible();
   expect(fetch).not.toHaveBeenCalled();
+  await screen.findByText(/未检测到系统代理/);
 });
 
-it('keeps list actions out of modal content and moves the toast into the top dialog', () => {
+it('keeps list actions out of modal content and moves the toast into the top dialog', async () => {
   const copy = vi.spyOn(getBridge(), 'copyText');
   render(<App />);
   key('Enter');
@@ -214,6 +215,7 @@ it('keeps list actions out of modal content and moves the toast into the top dia
   const settings = screen.getByRole('dialog', { name: '插件设置' });
   expect(settings.querySelector('output')).toHaveTextContent('已复制');
   expect(drawer.querySelector('output')).toBeNull();
+  await screen.findByText(/未检测到系统代理/);
 });
 
 it('marks initials and explains region, note, network and asset matches', () => {
@@ -238,14 +240,14 @@ it('marks initials and explains region, note, network and asset matches', () => 
   }
 });
 
-it('reveals hidden nodes through advanced settings', () => {
+it('reveals hidden nodes through advanced settings', async () => {
   const { bridge, api } = host();
   render(<App />);
   expect(api.onMainPush).not.toHaveBeenCalled();
   click('已隐藏 1 台');
   fireEvent.click(screen.getByText('高级设置'));
   fireEvent.click(screen.getByLabelText('显示隐藏节点'));
-  click('保存设置');
+  await act(async () => { click('保存设置'); });
   expect(bridge.loadConfig().showHiddenServers).toBe(true);
   expect(cards()).toHaveLength(8);
   expect(screen.queryByText('已隐藏 1 台')).toBeNull();
@@ -284,7 +286,7 @@ it('localizes DDNS, billing, overage actions and timestamps in details', () => {
     );
 });
 
-it.each(['baseUrl', 'apiToken'])('guides first entry without %s and keeps inline setup on pick', (field) => {
+it.each(['baseUrl', 'apiToken'])('guides first entry without %s and keeps inline setup on pick', async (field) => {
   const { bridge, api, enter } = host();
   vi.spyOn(bridge, 'loadConfig').mockReturnValue({ ...bridge.loadConfig(), [field]: '' });
   const fetch = vi.spyOn(bridge, 'fetchSnapshot');
@@ -308,6 +310,7 @@ it.each(['baseUrl', 'apiToken'])('guides first entry without %s and keeps inline
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.getByLabelText('只读 API Token')).toBeVisible();
   expect(fetch).not.toHaveBeenCalled();
+  await screen.findByText(/未检测到系统代理/);
 });
 
 it('opens search and loads cards from a missing snapshot', async () => {
@@ -428,4 +431,177 @@ it('opens a choice made before React mounted even if enter was already dispatche
   expect(screen.getByRole('dialog')).toHaveAccessibleName(/东京/);
   expect(screen.getByRole('article', { name: /东京/ })).toHaveAttribute('aria-current', 'true');
   expect(save.mock.calls[0][0]).toHaveLength(8);
+});
+
+const change = (label: string, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const testDraft = async () => act(async () => { click('测试连接'); });
+
+it('detects the system proxy on both forms and shares the proxy draft', async () => {
+  const { bridge } = host();
+  bridge.saveConfig({ apiToken: '' });
+  const detect = vi.spyOn(bridge, 'getSystemProxyInfo').mockResolvedValue({
+    detected: true, proxyUrl: 'http://127.0.0.1:7890', protocol: 'http', source: 'env', summary: '',
+  });
+  render(<App />);
+  const status = '系统代理：http://127.0.0.1:7890';
+  expect(await screen.findByText(status)).toBeVisible();
+  expect(screen.getByLabelText('网络代理').closest('details')).not.toHaveAttribute('open');
+  fireEvent.click(screen.getByText('网络代理与高级设置'));
+  expect(screen.getByLabelText('网络代理')).toHaveValue('system');
+  change('网络代理', 'custom');
+  change('代理地址', 'socks5://127.0.0.1:1080');
+  await act(async () => { click('设置'); });
+  expect(detect).toHaveBeenCalledTimes(2);
+  expect(screen.getByText(status)).toBeVisible();
+  expect(screen.getByLabelText('代理地址')).toHaveValue('socks5://127.0.0.1:1080');
+  change('网络代理', 'direct');
+  expect(screen.queryByLabelText('代理地址')).toBeNull();
+  await act(async () => { click('取消'); });
+  expect(screen.getByLabelText('网络代理')).toHaveValue('direct');
+});
+
+it('requires another successful test after mode, proxy URL or timeout edits', async () => {
+  const { bridge } = host();
+  const test = vi.spyOn(bridge, 'testConnection');
+  render(<App />);
+  click('设置');
+  fireEvent.click(screen.getByText('网络代理与高级设置'));
+  const save = screen.getByRole('button', { name: '保存设置' });
+  change('网络代理', 'direct');
+  expect(save).toBeDisabled();
+  await testDraft();
+  expect(save).toBeEnabled();
+  change('网络代理', 'custom');
+  change('代理地址', '127.0.0.1:7890');
+  await testDraft();
+  expect(screen.getByText(/请填写完整代理地址/)).toBeVisible();
+  expect(test).toHaveBeenCalledTimes(1);
+  for (const url of ['http://127.0.0.1:7890', 'socks5h://127.0.0.1:1080']) {
+    change('代理地址', url);
+    expect(save).toBeDisabled();
+    await testDraft();
+    expect(screen.getByText(/连接成功/)).toHaveTextContent('走线：自定义代理 ' + url);
+    expect(save).toBeEnabled();
+  }
+  change('请求超时（秒）', '31');
+  expect(screen.getByText(/3–30/)).toBeVisible();
+  change('请求超时（秒）', '12');
+  expect(save).toBeDisabled();
+  await testDraft();
+  expect(save).toBeEnabled();
+  await act(async () => { click('保存设置'); });
+  expect(bridge.loadConfig()).toMatchObject({ requestTimeoutSec: 12, requestTimeoutMs: 12000, proxyMode: 'custom' });
+});
+
+it('cancels immediately and ignores late test completion', async () => {
+  const { bridge } = host();
+  let finish!: () => void;
+  const result = bridge.testConnection(bridge.loadConfig());
+  vi.spyOn(bridge, 'testConnection').mockImplementationOnce(() =>
+    new Promise((resolve) => { finish = () => resolve(result); }));
+  const cancel = vi.spyOn(bridge, 'cancelTestConnection');
+  render(<App />);
+  await act(async () => { click('设置'); });
+  change('网络代理', 'direct');
+  click('测试连接');
+  expect(screen.getByText(/最多 8s/)).toBeVisible();
+  click('取消测试');
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(screen.getByRole('button', { name: '测试连接' })).toBeEnabled();
+  await act(async () => finish());
+  expect(screen.getByText('已取消连接测试')).toBeVisible();
+  expect(screen.getByRole('button', { name: '保存设置' })).toBeDisabled();
+});
+
+it('reveals network options on timeout and shows bridge diagnostics on both views', async () => {
+  const { bridge } = host();
+  const failure = {
+    ok: false, errorCode: 'TIMEOUT', message: '等待响应超过 8000 ms', latencyMs: 8000,
+    httpStatus: 504, routeLabel: '直连',
+  } as const;
+  vi.spyOn(bridge, 'testConnection').mockResolvedValue({ ...failure, serverCount: 0, onlineCount: 0 });
+  vi.spyOn(bridge, 'fetchSnapshot').mockResolvedValue({ ...failure, snapshot: null, notModified: false, warnings: [] });
+  render(<App />);
+  click('强制刷新');
+  const diagnostic = /等待响应超过 8000 ms · HTTP 504 · 走线：直连 · 请检查网络代理设置/;
+  expect(await screen.findByRole('alert')).toHaveTextContent(diagnostic);
+  click('设置');
+  await testDraft();
+  expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent(diagnostic);
+  expect(screen.getByLabelText('网络代理').closest('details')).toHaveAttribute('open');
+});
+
+it('allows saving during a suspended refresh and discards its late failure', async () => {
+  const { bridge, enter } = host();
+  vi.spyOn(bridge, 'loadSnapshot').mockReturnValue(null);
+  let rejectOld!: () => void;
+  const fetch = vi.spyOn(bridge, 'fetchSnapshot').mockImplementationOnce(() =>
+    new Promise((_, reject) => { rejectOld = () => reject(new Error()); }));
+  render(<App />);
+  enter();
+  expect(fetch).toHaveBeenCalledWith({ force: false });
+  click('设置');
+  fireEvent.click(screen.getByText('高级设置'));
+  expect(screen.getByRole('button', { name: '清除本地快照缓存' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: '保存设置' })).toBeEnabled();
+  change('网络代理', 'direct');
+  await testDraft();
+  await act(async () => { click('保存设置'); });
+  expect(fetch).toHaveBeenNthCalledWith(2, { force: true });
+  await act(async () => rejectOld());
+  expect(cards()).toHaveLength(7);
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('keeps the newest refresh busy when a superseded result arrives', async () => {
+  const { bridge } = host();
+  const fetch = vi.spyOn(bridge, 'fetchSnapshot');
+  let finish!: () => void;
+  fetch.mockImplementationOnce(() => new Promise((resolve) => {
+    finish = () => resolve({ ok: false, snapshot: null, notModified: false, latencyMs: 0, warnings: [] });
+  })).mockImplementationOnce(() => new Promise(() => {}));
+  render(<App />);
+  click('强制刷新');
+  click('强制刷新');
+  await act(async () => finish());
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(screen.getByText('刷新中')).toBeVisible();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('ensures main push and handles quick searches and pending selections', () => {
+  const { bridge, api, enter } = host();
+  const ensure = bridge.ensureMainPush = vi.fn(() => true);
+  render(<App />);
+  expect(ensure).toHaveBeenCalledOnce();
+  enter('sm 日本', 'cfsm-quick-search');
+  expect(api.setSubInputValue).toHaveBeenCalledWith('日本');
+  bridge.consumePendingSelection = () => ({
+    serverId: String(buildMockSnapshot().rawServers[0].id), query: 'xg', ts: Date.now(),
+  });
+  enter('sm xg', 'cfsm-quick-search');
+  expect(screen.getByRole('dialog')).toHaveAccessibleName(/香港/);
+});
+
+it('clears cache while busy and ignores a late snapshot', async () => {
+  const { bridge, enter } = host();
+  vi.spyOn(bridge, 'loadSnapshot').mockReturnValue(buildMockSnapshot(Date.now() - 60000));
+  let finish!: () => void;
+  vi.spyOn(bridge, 'fetchSnapshot').mockImplementationOnce(() => new Promise((resolve) => {
+    finish = () => resolve({
+      ok: true, snapshot: buildMockSnapshot(), notModified: false, warnings: [], latencyMs: 12,
+    });
+  }));
+  render(<App />);
+  enter();
+  expect(screen.getByText('刷新中')).toBeVisible();
+  click('设置');
+  fireEvent.click(screen.getByText('高级设置'));
+  click('清除本地快照缓存');
+  expect(screen.getByText('已清除本地快照缓存')).toBeVisible();
+  click('取消');
+  await act(async () => finish());
+  expect(screen.getByText('暂无本地快照')).toBeVisible();
+  expect(screen.queryByText('刷新中')).toBeNull();
 });
