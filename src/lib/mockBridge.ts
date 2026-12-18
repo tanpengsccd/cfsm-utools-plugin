@@ -25,6 +25,8 @@ const DEFAULT_MOCK_CONFIG: PluginConfig = {
   refreshCooldownSec: 30,
   ddnsRefreshIntervalSec: 600,
   requestTimeoutMs: 8000,
+  theme: 'system',
+  autoHideAfterAction: false,
   defaultAction: 'copy-ip',
   showHiddenServers: false,
   preferredIpVersion: 'v4',
@@ -856,7 +858,7 @@ export function createMockBridge(): CfsmBridge {
         refreshCooldownSec: Math.max(30, Math.min(3600, Math.round(partial.refreshCooldownSec ?? memoryConfig.refreshCooldownSec))),
         ddnsRefreshIntervalSec: Math.max(60, Math.min(86400, Math.round(partial.ddnsRefreshIntervalSec ?? memoryConfig.ddnsRefreshIntervalSec))),
       };
-      writeLocalStorageJson(MOCK_STORAGE_CONFIG_KEY, memoryConfig);
+      writeLocalStorageJson(MOCK_STORAGE_CONFIG_KEY, { ...memoryConfig, apiToken: DEFAULT_MOCK_CONFIG.apiToken });
       return { ok: true, config: { ...memoryConfig } };
     },
 

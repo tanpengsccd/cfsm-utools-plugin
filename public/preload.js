@@ -27,6 +27,7 @@ const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_REDIRECTS = 2;
 
 const ALLOWED_DEFAULT_ACTIONS = new Set([
+  'details',
   'copy-ip',
   'copy-ssh',
   'open-ssh',
@@ -43,6 +44,8 @@ const DEFAULT_CONFIG = Object.freeze({
   refreshCooldownSec: 30,
   ddnsRefreshIntervalSec: 600,
   requestTimeoutMs: 8000,
+  theme: 'system',
+  autoHideAfterAction: false,
   defaultAction: 'copy-ip',
   showHiddenServers: false,
   preferredIpVersion: 'v4',
@@ -304,6 +307,8 @@ function normalizeConfigRecord(raw) {
     refreshCooldownSec,
     ddnsRefreshIntervalSec,
     requestTimeoutMs,
+    theme: ['light', 'dark'].includes(src.theme) ? src.theme : 'system',
+    autoHideAfterAction: Boolean(src.autoHideAfterAction),
     defaultAction,
     showHiddenServers: Boolean(src.showHiddenServers),
     preferredIpVersion,

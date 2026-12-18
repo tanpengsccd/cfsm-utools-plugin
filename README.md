@@ -1,3 +1,44 @@
 # cfsm-utools-plugin
 
-CF-Server-Monitor 配套 uTools 插件：在 uTools 中输入 `VPS` / `SM` + 关键字，毫秒级搜索并查看 VPS 卡片、状态指标、DDNS，支持快捷复制 IP / SSH 与一键打开控制面板。
+在 uTools 输入 `VPS`、`SM` 或 `CFSM`，用本地快照查看 CF-Server-Monitor 节点。主框通过 `onMainPush` 同步展示最多 6 条结果，选中即可查看详情。
+
+- 搜索支持中文、拼音首字母、IP、DDNS、分组、厂商和备注。试试 `VPS xg cn2`、`SM @offline` 或 `CFSM 192.0.2.11`。
+- 按在线状态、到期、流量和 DDNS 漂移筛选，查看三网延迟、丢包与资产信息。
+- 进入插件时先显示缓存，超过冷却时间（默认 30 秒）再静默同步。隐藏期间不轮询。
+- 主题可跟随系统或固定为浅色、深色。回车动作和操作后自动隐藏可在设置中调整。
+
+## 快速开始
+
+1. 在 CFSM 后台签发 `scope: 'read'` 的 `cfsm_*` 只读 API Token。
+2. 在项目目录运行 `npm ci` 和 `npm run build`，在 uTools 开发者工具中加载 `dist/plugin.json`。使用开发地址调试时同时运行 `npm run dev`。
+3. 输入 `VPS设置`，填写面板地址（例如 `https://panel.example.com`）和只读 Token，测试连接后保存。
+4. 输入 `VPS` 查看节点。配置和快照仅保存在本机插件数据目录，不写入 uTools 云同步数据库。文件为明文，支持 POSIX 权限的系统使用 `0600`。
+
+## 快捷键
+
+Windows 和 Linux 使用 Ctrl 代替 ⌘。输入框编辑时保留原生按键行为。
+
+| 按键 | 操作 |
+| --- | --- |
+| ↑ ↓ ← → | 在卡片之间移动 |
+| Enter | 执行默认动作，初始为复制主 IP |
+| Space / ⌘I | 切换详情 |
+| ⌘C / ⌘Shift+C | 无选区时复制 IP / 强制复制 IP |
+| ⌘S | 复制 SSH 命令 |
+| ⌘T | macOS 终端直连，其他平台或启动失败时复制命令 |
+| ⌘O | 打开节点面板 |
+| ⌘R | 强制刷新 |
+| ⌘, | 打开设置 |
+| Escape | 依次关闭设置、详情 |
+
+## 本地开发与验证
+
+```sh
+npm ci
+npm run typecheck
+npm test
+npm run build
+npm run selfcheck
+```
+
+使用 `npm run dev` 在浏览器预览脱敏演示数据。演示环境模拟连接测试，终端操作仅复制命令，请勿输入真实凭据。

@@ -447,6 +447,15 @@ export function searchServers(
   indexOrServers: ServerSearchEntry[] | ServerCardItem[],
   options: SearchServersOptions = {},
 ): SearchMatchResult[] {
+  // 首屏无关键词时直接筛选和排序，避免为每个节点计算拼音。
+  if (!options.query?.trim() && !options.group && !isSearchEntryList(indexOrServers)) {
+    const filter = options.filter || 'all';
+    return indexOrServers
+      .filter((server) => (options.includeHidden || !server.isHidden) &&
+        matchesQuickFilter(server, filter, options.expiringWithinDays, options.highTrafficThreshold))
+      .map((server) => ({ server, score: 0 }))
+      .sort((a, b) => compareMatches(a, b, options.sort || 'smart', filter));
+  }
   const entries = indexOrServers.length === 0
     ? []
     : (isSearchEntryList(indexOrServers) ? indexOrServers : buildSearchIndex(indexOrServers));

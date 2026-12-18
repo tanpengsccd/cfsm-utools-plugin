@@ -125,6 +125,9 @@ describe('public/preload.js CommonJS bridge', () => {
       apiToken: 'cfsm_demo_readonly_token_placeholder',
       refreshCooldownSec: 5,
       ddnsRefreshIntervalSec: 999999,
+      theme: 'dark',
+      defaultAction: 'details',
+      autoHideAfterAction: true,
     });
     expect(saved.ok).toBe(true);
     if (saved.ok) {
@@ -133,6 +136,11 @@ describe('public/preload.js CommonJS bridge', () => {
       expect(saved.config.ddnsRefreshIntervalSec).toBe(86400);
     }
 
+    expect(bridge.loadConfig()).toMatchObject({
+      theme: 'dark',
+      defaultAction: 'details',
+      autoHideAfterAction: true,
+    });
     const configFile = path.join(tmpDir, 'config.json');
     expect(fs.existsSync(configFile)).toBe(true);
     if (process.platform !== 'win32') {

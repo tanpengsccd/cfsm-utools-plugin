@@ -1,0 +1,200 @@
+import '@testing-library/jest-dom/vitest';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import App from '../src/App';
+import { buildMockSnapshot, createMockBridge, getBridge } from '../src/lib/mockBridge';
+import type { ExtendedUToolsApi } from '../src/types/bridge';
+
+afterEach(() => {
+  cleanup();
+  delete window.cfsmBridge;
+  Reflect.deleteProperty(window, 'utools');
+  localStorage.clear();
+  vi.useRealTimers();
+});
+const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+const key = (key: string, ctrlKey = false) => fireEvent.keyDown(window, { key, ctrlKey });
+const cards = () => screen.getAllByRole('article');
+function host() {
+  const bridge = (window.cfsmBridge = createMockBridge());
+  const api = {
+    onPluginEnter: vi.fn(),
+    onMainPush: vi.fn(),
+    onPluginOut: vi.fn(),
+    setSubInput: vi.fn(),
+    setSubInputValue: vi.fn(),
+    hideMainWindow: vi.fn(),
+  };
+  window.utools = api as unknown as ExtendedUToolsApi;
+  return {
+    bridge,
+    api,
+    enter: (payload = 'SM', code = 'cfsm-search') =>
+      act(() => {
+        api.onPluginEnter.mock.calls[0][0]({ payload, code, type: 'regex' });
+      }),
+  };
+}
+
+it('renders cached visible nodes and fleet counts synchronously', () => {
+  const fetch = vi.spyOn(getBridge(), 'fetchSnapshot');
+  render(<App />);
+  expect(cards()).toHaveLength(7);
+  for (const name of ['全部 7', '在线 6', '离线 1', '即将到期 3', '高流量 2', 'DDNS漂移 1'])
+    expect(screen.getByRole('button', { name })).toBeVisible();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('combines keywords, initials, status and group filters', () => {
+  render(<App />);
+  const search = (value: string) => fireEvent.change(screen.getByRole('searchbox'), { target: { value } });
+  search('香港');
+  expect(cards()[0].querySelector('mark')).toHaveTextContent('香港');
+  search('xg cn2');
+  expect(cards()).toHaveLength(1);
+  expect(cards()[0]).toHaveTextContent('192.0.2.11');
+  search('');
+  click('欧美存储 2');
+  expect(cards()).toHaveLength(2);
+  click('离线 1');
+  expect(cards()).toHaveLength(1);
+  expect(cards()[0]).toHaveTextContent('法兰克福');
+});
+
+it('navigates, copies and dismisses only the uppermost dialog', () => {
+  const copy = vi.spyOn(getBridge(), 'copyText');
+  render(<App />);
+  key('ArrowRight');
+  key('ArrowDown');
+  key('ArrowLeft');
+  key('ArrowUp');
+  key('ArrowRight');
+  expect(cards()[1]).toHaveAttribute('aria-current', 'true');
+  key('Enter');
+  expect(copy).toHaveBeenCalledWith(cards()[1].querySelector('.address')?.textContent);
+  key(' ');
+  expect(within(screen.getByRole('dialog')).getByText('IPv6')).toBeVisible();
+  key(',', true);
+  expect(screen.getAllByRole('dialog')).toHaveLength(2);
+  fireEvent.keyDown(screen.getByLabelText('只读 API Token'), { key: 's', ctrlKey: true });
+  expect(copy).toHaveBeenCalledTimes(1);
+  key('Escape');
+  expect(screen.getAllByRole('dialog')).toHaveLength(1);
+  key('Escape');
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('tests draft credentials, explains WAF and persists theme and default action', async () => {
+  const { bridge } = host();
+  const test = vi.spyOn(bridge, 'testConnection');
+  render(<App />);
+  click('设置');
+  click('测试连接');
+  expect(await screen.findByText(/36 ms · 8 台节点 \/ 7 台在线/)).toBeVisible();
+  test.mockResolvedValueOnce({
+    ok: false,
+    errorCode: 'WAF_BLOCKED',
+    message: '',
+    serverCount: 0,
+    onlineCount: 0,
+    latencyMs: 2,
+  });
+  click('测试连接');
+  expect(await screen.findByRole('alert')).toHaveTextContent('WAF');
+  fireEvent.change(screen.getByLabelText('主题模式'), { target: { value: 'dark' } });
+  fireEvent.change(screen.getByLabelText('默认回车动作'), { target: { value: 'details' } });
+  click('保存设置');
+  expect(bridge.loadConfig()).toMatchObject({ theme: 'dark', defaultAction: 'details' });
+  expect(document.querySelector('.app')).toHaveAttribute('data-theme', 'dark');
+  key('Enter');
+  expect(screen.getByRole('dialog')).toBeVisible();
+  key('Escape');
+  click('切换主题');
+  expect(bridge.loadConfig().theme).toBe('system');
+});
+
+it('keeps cards on failed force refresh and allows retry', async () => {
+  const { bridge } = host();
+  const fetch = vi
+    .spyOn(bridge, 'fetchSnapshot')
+    .mockResolvedValueOnce({
+      ok: false,
+      notModified: false,
+      snapshot: null,
+      latencyMs: 1,
+      warnings: [],
+      errorCode: 'AUTH_FAILED',
+    });
+  render(<App />);
+  click('强制刷新');
+  expect(await screen.findByRole('alert')).toHaveTextContent('401/403');
+  expect(fetch).toHaveBeenCalledWith({ force: true });
+  expect(cards()).toHaveLength(7);
+  await act(async () => {
+    key('r', true);
+  });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('resolves synchronous main push selection by text, honors cooldown and auto hide', () => {
+  const { bridge, api, enter } = host();
+  bridge.saveConfig({ autoHideAfterAction: true });
+  const fetch = vi.spyOn(bridge, 'fetchSnapshot');
+  render(<App />);
+  const [push, pick] = api.onMainPush.mock.calls[0];
+  expect(push({ payload: 'VPS' })).toHaveLength(6);
+  const item = push({ payload: 'SM xg cn2' })[0];
+  expect(pick({ option: { text: item.text } })).toBe(true);
+  enter('SM xg cn2');
+  expect(screen.getByRole('dialog')).toHaveAccessibleName(/香港/);
+  expect(api.setSubInputValue).toHaveBeenCalledWith('xg cn2');
+  expect(fetch).not.toHaveBeenCalled();
+  key('Escape');
+  key('Enter');
+  expect(api.hideMainWindow).toHaveBeenCalled();
+});
+
+it('preserves subinput and selection on silent 304 and stops timers on exit', async () => {
+  vi.useFakeTimers();
+  const { bridge, api, enter } = host();
+  vi.spyOn(bridge, 'loadSnapshot').mockReturnValue(buildMockSnapshot(Date.now() - 31000));
+  const fetch = vi
+    .spyOn(bridge, 'fetchSnapshot')
+    .mockResolvedValue({
+      ok: true,
+      snapshot: buildMockSnapshot(),
+      latencyMs: 12,
+      notModified: true,
+      warnings: [],
+    });
+  render(<App />);
+  enter('VPS');
+  act(() => {
+    api.setSubInput.mock.calls[0][0]({ text: '亚太主力' });
+  });
+  key('ArrowRight');
+  const chosen = cards()[1].getAttribute('aria-label')!;
+  await act(async () => {});
+  expect(fetch).toHaveBeenCalledWith({ force: false });
+  expect(cards()).toHaveLength(3);
+  expect(screen.getByRole('article', { name: chosen })).toHaveAttribute('aria-current', 'true');
+  expect(screen.getByText('304 未变更')).toBeVisible();
+  act(() => api.onPluginOut.mock.calls[0][0]());
+  act(() => {
+    vi.advanceTimersByTime(180000);
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('shows onboarding with no credentials and handles settings entry', () => {
+  const { bridge, enter } = host();
+  bridge.saveConfig({ apiToken: '' });
+  const fetch = vi.spyOn(bridge, 'fetchSnapshot');
+  render(<App />);
+  enter();
+  expect(screen.getByText(/0600/)).toBeVisible();
+  enter('SM设置', 'cfsm-settings');
+  expect(screen.getByRole('dialog')).toBeVisible();
+  expect(fetch).not.toHaveBeenCalled();
+});

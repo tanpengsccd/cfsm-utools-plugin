@@ -22,6 +22,7 @@ export type BridgeErrorCode =
   | 'UNAVAILABLE';
 
 export type DefaultActionKey =
+  | 'details'
   | 'copy-ip'
   | 'copy-ssh'
   | 'open-ssh'
@@ -186,6 +187,8 @@ export interface PluginConfig {
   refreshCooldownSec: number;
   ddnsRefreshIntervalSec: number;
   requestTimeoutMs: number;
+  theme: 'system' | 'light' | 'dark';
+  autoHideAfterAction: boolean;
   defaultAction: DefaultActionKey;
   showHiddenServers: boolean;
   preferredIpVersion: 'v4' | 'v6';

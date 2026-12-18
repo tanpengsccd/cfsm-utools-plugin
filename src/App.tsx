@@ -1,80 +1,527 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { Monitor, Moon, Sun, Settings2, Search, RefreshCw, Server, ArrowDownWideNarrow } from 'lucide-react';
 import { getBridge, isMockBridge } from './lib/mockBridge';
-import { computeFleetStats, normalizeSnapshot } from './lib/normalizer';
-import { buildSearchIndex, searchServers } from './lib/search';
-import { formatPercent, formatRelativeTime, resolvePrimaryIp } from './lib/format';
-import type { CachedSnapshot, PluginConfig } from './types/cfsm';
-
-/**
- * Stage 1A 极简占位壳：用于校验构建链路与桥接契约，完整界面由 Stage 1B 实现。
- */
-export default function App() {
-  const bridge = useMemo(() => getBridge(), []);
-  const mockMode = isMockBridge();
-  const [config] = useState<PluginConfig>(() => bridge.loadConfig());
-  const [snapshot, setSnapshot] = useState<CachedSnapshot | null>(() => bridge.loadSnapshot());
-  const [query, setQuery] = useState('');
-
+import { normalizeSnapshot, computeFleetStats } from './lib/normalizer';
+import {
+  buildSearchIndex,
+  searchServers,
+  buildMainPushResults,
+  extractQueryFromEnterPayload,
+} from './lib/search';
+import {
+  formatRelativeTime,
+  resolvePrimaryIp,
+  formatSshCommand,
+  resolveServerPanelUrl,
+  resolveSshTarget,
+} from './lib/format';
+import type { PluginConfig, QuickFilterKey, SortKey, CfsmMainPushItem, DefaultActionKey } from './types/cfsm';
+import { Settings, actions, themes, hint } from './Settings';
+import { Card, Detail, type Run } from './Server';
+const placeholder = '搜节点名 / 拼音 / 分组 / IP / DDNS / 厂商 / 备注...';
+const sorts = {
+  smart: '智能相关性',
+  cpu: 'CPU ↓',
+  ram: '内存 ↓',
+  traffic: '月流量 ↓',
+  expire: '到期 ↑',
+  latency: '延迟 ↑',
+};
+const shortcuts: Record<string, DefaultActionKey> = {
+  c: 'copy-ip',
+  s: 'copy-ssh',
+  o: 'open-panel',
+  t: 'open-ssh',
+  i: 'details',
+};
+const ready = (c: PluginConfig) => Boolean(c.baseUrl && c.apiToken);
+const dark = () =>
+  window.utools?.isDarkColors?.() ?? window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
+function Age({ time }: { time?: number }) {
+  const [now, tick] = useState(Date.now);
   useEffect(() => {
-    if (!snapshot && config.baseUrl && config.apiToken) {
-      void bridge.fetchSnapshot().then((res) => {
-        if (res.ok && res.snapshot) {
-          setSnapshot(res.snapshot);
-        }
-      });
-    }
-  }, [bridge, config.apiToken, config.baseUrl, snapshot]);
-
-  const servers = useMemo(() => normalizeSnapshot(snapshot), [snapshot]);
-  const stats = useMemo(() => computeFleetStats(servers), [servers]);
-  const index = useMemo(() => buildSearchIndex(servers), [servers]);
-  const matched = useMemo(
-    () => searchServers(index, { query, includeHidden: config.showHiddenServers }),
-    [config.showHiddenServers, index, query],
+    if (!time) return;
+    const elapsed = Math.max(0, Date.now() - time);
+    const unit = elapsed < 60000 ? 1000 : elapsed < 3600000 ? 60000 : 3600000;
+    const id = window.setTimeout(() => tick(Date.now()), unit - (elapsed % unit));
+    return () => clearTimeout(id);
+  }, [time, now]);
+  return formatRelativeTime(time);
+}
+export default function App() {
+  const bridge = getBridge(),
+    mock = isMockBridge(),
+    u = window.utools;
+  const [config, setConfig] = useState(() => bridge.loadConfig());
+  const [snapshot, cache] = useState(() => {
+    const s = bridge.loadSnapshot();
+    return ready(config) && s?.sourceBaseUrl === config.baseUrl ? s : null;
+  });
+  const [query, setQuery] = useState(''),
+    [filter, filterBy] = useState<QuickFilterKey>('all'),
+    [group, setGroup] = useState(''),
+    [sort, order] = useState<SortKey>('smart');
+  const [selected, select] = useState(''),
+    [detail, expand] = useState(false),
+    [settings, configure] = useState(false),
+    [guide, showGuide] = useState(false);
+  const [busy, loading] = useState(false),
+    [unchanged, mark] = useState(false),
+    [error, fail] = useState(''),
+    [toast, say] = useState('');
+  const [system, setDark] = useState(dark),
+    [visible, show] = useState(true);
+  const timer = useRef<number>(undefined),
+    hidden = useRef(false),
+    pending = useRef(false);
+  const grid = useRef<HTMLDivElement>(null);
+  const nodes = useMemo(
+    () => normalizeSnapshot(snapshot).filter((n) => config.showHiddenServers || !n.isHidden),
+    [snapshot, config.showHiddenServers],
   );
-
+  const index = useMemo(() => {
+    let entries: ReturnType<typeof buildSearchIndex> | undefined;
+    return () => (entries ??= buildSearchIndex(nodes));
+  }, [nodes]);
+  useEffect(() => {
+    if (!visible || !window.requestIdleCallback) return;
+    const handle = window.requestIdleCallback(() => index());
+    return () => window.cancelIdleCallback(handle);
+  }, [visible, index]);
+  const stats = useMemo(() => computeFleetStats(nodes), [nodes]);
+  const list = useMemo(
+    () =>
+      searchServers(query ? index() : nodes, { query, filter, sort, includeHidden: true })
+        .filter((m) => !group || m.server.group === group)
+        .map((m) => m.server),
+    [nodes, index, query, filter, group, sort],
+  );
+  const firstRun = guide || !ready(config);
+  const current = firstRun ? undefined : (list.find((n) => n.id === selected) ?? list[0]);
+  const focusedId = useRef(current?.id);
+  useLayoutEffect(() => {
+    focusedId.current = current?.id;
+  }, [current?.id]);
+  const chips = [
+    ['all', '全部', stats.total],
+    ['online', '在线', stats.online],
+    ['offline', '离线', stats.offline],
+    ['expiring', '即将到期', stats.expiring],
+    ['high-traffic', '高流量', stats.highTraffic],
+    ['drifted', 'DDNS漂移', stats.drifted],
+  ] as const;
+  const Theme = { system: Monitor, light: Sun, dark: Moon }[config.theme] ?? Monitor;
+  function notify(msg: string) {
+    if (hidden.current) return;
+    clearTimeout(timer.current);
+    say(msg);
+    timer.current = window.setTimeout(() => say(''), 1800);
+  }
+  function reset(q = '') {
+    setQuery(q);
+    filterBy('all');
+    setGroup('');
+    select('');
+    expand(false);
+  }
+  async function refresh(force: boolean) {
+    if (hidden.current || pending.current) return;
+    pending.current = true;
+    loading(true);
+    mark(false);
+    fail('');
+    try {
+      const r = await bridge.fetchSnapshot({ force });
+      if (r.ok) {
+        if (r.snapshot) {
+          if (focusedId.current) select(focusedId.current);
+          cache(r.snapshot);
+        }
+        mark(r.notModified);
+        if (r.warnings?.length)
+          fail(
+            r.warnings
+              .map((w) =>
+                w.startsWith('DDNS') ? 'DDNS 同步失败，已保留缓存' : '快照写入失败，请检查本机文件权限',
+              )
+              .join(' · '),
+          );
+        else if (force) notify(r.notModified ? '304 未变更' : '已更新节点快照');
+      } else fail(hint(r.errorCode));
+    } catch {
+      fail(hint());
+    } finally {
+      pending.current = false;
+      loading(false);
+    }
+  }
+  function saved(c: PluginConfig) {
+    const changed = c.baseUrl !== config.baseUrl || c.apiToken !== config.apiToken;
+    setConfig(c);
+    configure(false);
+    showGuide(false);
+    notify('设置已保存');
+    if (changed) {
+      reset();
+      cache(null);
+      bridge.clearCache();
+    }
+    if (changed || !snapshot) void refresh(true);
+  }
+  const run: Run = async (n, key, value) => {
+    if (key === 'details') {
+      expand(true);
+      return;
+    }
+    try {
+      let message = '';
+      if (key === 'open-panel' || key === 'link') {
+        const r = bridge.openExternal(value || resolveServerPanelUrl(n, config.baseUrl));
+        if (!r.ok) return notify(hint(r.errorCode));
+        message = '已打开链接';
+      } else if (key === 'open-ssh') {
+        const r = await bridge.openSshTerminal(resolveSshTarget(n, config.preferredIpVersion));
+        if (!r.ok || !(r.launched || r.copied)) return notify(r.message);
+        message = r.message;
+      } else {
+        const domain = n.ddns?.domains[0];
+        const text =
+          value ??
+          (key === 'copy-ssh'
+            ? formatSshCommand(n, config.preferredIpVersion)
+            : key === 'copy-ddns'
+              ? domain
+              : resolvePrimaryIp(n, config.preferredIpVersion) || domain);
+        if (!text) return notify('节点未配置对应地址');
+        if (key === 'copy-ssh' && !/^ssh (?:-p \d+ )?(?!-)[\w.:@-]+$/.test(text))
+          return notify(hint('INVALID_SSH_TARGET'));
+        if (!bridge.copyText(text)) return notify('复制失败');
+        message = '已复制 ' + text;
+      }
+      notify(message);
+      if (!hidden.current && config.autoHideAfterAction) u?.hideMainWindow?.();
+    } catch {
+      notify('操作失败，请检查系统权限');
+    }
+  };
+  function enter(code: string, type: string, payload: unknown, item?: CfsmMainPushItem) {
+    hidden.current = false;
+    show(true);
+    setDark(dark());
+    configure(code === 'cfsm-settings' || item?.action === 'open-settings');
+    if (code !== 'cfsm-search') {
+      u?.removeSubInput?.();
+      return;
+    }
+    const target =
+      nodes.find((n) => n.id === item?.serverId) ?? nodes.find((n) => n.name === item?.serverName);
+    const initial = target && payload === item?.text ? '' : extractQueryFromEnterPayload(type, payload);
+    reset(initial);
+    if (target) {
+      select(target.id);
+      expand(true);
+    }
+    let initializing = Boolean(target);
+    u?.setSubInput?.(
+      ({ text }) => {
+        if (initializing && text === initial) return;
+        initializing = false;
+        setQuery(text);
+        select('');
+        expand(false);
+      },
+      placeholder,
+      true,
+    );
+    if (initial) u?.setSubInputValue?.(initial);
+    if (ready(config) && (!snapshot || Date.now() - snapshot.fetchedAt > config.refreshCooldownSec * 1000))
+      void refresh(false);
+  }
+  // uTools 没有注销接口。稳定回调通过 ref 读取最新一次提交的索引和配置。
+  const latest = useRef({ enter, index });
+  useLayoutEffect(() => {
+    latest.current = { enter, index };
+  });
+  const registered = useRef(false);
+  useLayoutEffect(() => {
+    if (!u || registered.current) return;
+    registered.current = true;
+    let items: CfsmMainPushItem[] = [],
+      chosen: CfsmMainPushItem | undefined;
+    u.onMainPush?.(
+      (a) => (items = buildMainPushResults(latest.current.index(), a.payload, 6)),
+      (a) => {
+        const option = a.option as CfsmMainPushItem;
+        chosen =
+          items.find((i) => i.serverId && i.serverId === option?.serverId) ??
+          items.find((i) => i.text === option?.text || i.serverName === option?.serverName) ??
+          option;
+        return true;
+      },
+    );
+    u.onPluginEnter?.((a) => {
+      latest.current.enter(a.code, a.type, a.payload, chosen ?? a.option);
+      chosen = undefined;
+    });
+    u.onPluginOut?.(() => {
+      hidden.current = true;
+      show(false);
+      clearTimeout(timer.current);
+      say('');
+      configure(false);
+      expand(false);
+    });
+  }, [u]);
+  useEffect(() => {
+    const media = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const sync = () => setDark(dark());
+    media?.addEventListener('change', sync);
+    window.addEventListener('focus', sync);
+    return () => {
+      media?.removeEventListener('change', sync);
+      window.removeEventListener('focus', sync);
+      clearTimeout(timer.current);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (current === list[0]) {
+      if (grid.current) grid.current.scrollTop = 0;
+      return;
+    }
+    grid.current?.querySelector('[aria-current=true]')?.scrollIntoView?.({ block: 'nearest' });
+  }, [current?.id, list]);
+  useEffect(() => {
+    function keydown(e: KeyboardEvent) {
+      if (e.isComposing || hidden.current) return;
+      const k = e.key.toLowerCase(),
+        mod = e.metaKey || e.ctrlKey;
+      if (k === 'escape' && (settings || detail)) {
+        e.preventDefault();
+        settings ? configure(false) : expand(false);
+        return;
+      }
+      if (settings || e.altKey) return;
+      const el = e.target as HTMLElement;
+      if (el.isContentEditable || el.matches?.('input,textarea,select,[contenteditable=true]')) {
+        if (el.matches?.('input[type=search]') && (k === 'enter' || k === 'arrowdown')) {
+          e.preventDefault();
+          el.blur();
+          grid.current?.focus();
+          if (k === 'enter' && current) void run(current, config.defaultAction);
+        }
+        return;
+      }
+      if (mod && k === ',') {
+        e.preventDefault();
+        configure(true);
+        return;
+      }
+      if (mod && k === 'r' && ready(config)) {
+        e.preventDefault();
+        void refresh(true);
+        return;
+      }
+      if (!current) return;
+      if (mod && k === 'c' && !e.shiftKey && window.getSelection()?.toString()) return;
+      if (!mod && !detail && k.startsWith('arrow')) {
+        const cols = Number(getComputedStyle(grid.current!).getPropertyValue('--cols')) || 2;
+        const delta: Record<string, number> = {
+          arrowup: -cols,
+          arrowdown: cols,
+          arrowleft: -1,
+          arrowright: 1,
+        };
+        e.preventDefault();
+        grid.current?.focus({ preventScroll: true });
+        select(list[Math.max(0, Math.min(list.length - 1, list.indexOf(current) + delta[k]))].id);
+        return;
+      }
+      if (!mod && el.matches?.('button:focus-visible') && (k === 'enter' || k === ' ')) return;
+      const action = mod ? shortcuts[k] : k === ' ' ? 'details' : k === 'enter' ? config.defaultAction : null;
+      if (action) {
+        e.preventDefault();
+        if (action === 'details') expand(!detail);
+        else void run(current, action);
+      }
+    }
+    window.addEventListener('keydown', keydown);
+    return () => window.removeEventListener('keydown', keydown);
+  });
   return (
-    <main className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 p-4">
-      <div className="max-w-3xl mx-auto space-y-3">
-        <header className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
-          <div>
-            <h1 className="text-base font-semibold">CF-Server-Monitor uTools 插件</h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {mockMode ? '浏览器预览模式（Mock 数据）' : `已连接桥接层 · ${config.baseUrl || '未配置面板地址'}`}
-            </p>
+    <div className="app" data-theme={config.theme === 'system' ? (system ? 'dark' : 'light') : config.theme}>
+      <div className="tools">
+        {mock && (
+          <div className="preview">
+            <Search />
+            <input
+              aria-label="搜索节点"
+              type="search"
+              placeholder={placeholder}
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                select('');
+                showGuide(false);
+              }}
+            />
+            <small>演示数据</small>
+            <button onClick={() => showGuide(!guide)}>{guide ? '返回节点' : '引导'}</button>
           </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            在线 {stats.online} / 总计 {stats.total} · {formatRelativeTime(snapshot?.fetchedAt)}
+        )}
+        <nav>
+          <div className="strip">
+            {chips.map(([key, label, count]) => (
+              <button
+                key={key}
+                className={key === 'offline' && count ? 'bad' : key === 'online' ? 'good' : ''}
+                aria-pressed={filter === key}
+                onClick={() => {
+                  filterBy(filter === key ? 'all' : key);
+                  select('');
+                }}
+              >
+                {label} <b>{count}</b>
+              </button>
+            ))}
           </div>
-        </header>
-
-        <input
-          type="search"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="搜索节点名、拼音首字母、IP、DDNS、标签或分组..."
-          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm outline-none focus:border-emerald-500"
-        />
-
-        <ul className="space-y-2">
-          {matched.map(({ server }) => (
-            <li
-              key={server.id}
-              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 flex items-center justify-between text-xs"
+          <small className="age" title={unchanged ? '304 未变更' : '上次同步'}>
+            {busy ? '刷新中' : unchanged ? '304 未变更' : visible && <Age time={snapshot?.fetchedAt} />}
+          </small>
+          <button
+            title="强制刷新 · ⌘R"
+            aria-label="强制刷新"
+            disabled={busy || !ready(config)}
+            onClick={() => refresh(true)}
+          >
+            <RefreshCw className={busy ? 'spin' : ''} />
+          </button>
+          <button
+            title={'主题 · ' + themes[config.theme]}
+            aria-label="切换主题"
+            onClick={() => {
+              const theme = ({ system: 'light', light: 'dark', dark: 'system' } as const)[config.theme];
+              const result = bridge.saveConfig({ theme });
+              if (result.ok) {
+                setConfig(result.config);
+                notify(themes[theme]);
+              } else notify(hint(result.errorCode));
+            }}
+          >
+            <Theme />
+          </button>
+          <button title="设置 · ⌘," aria-label="设置" onClick={() => configure(true)}>
+            <Settings2 />
+          </button>
+        </nav>
+        {!firstRun && (
+          <nav>
+            <div className="strip groups">
+              {[['', stats.total], ...Object.entries(stats.groups)].map(([g, c]) => (
+                <button
+                  key={g}
+                  aria-pressed={group === g}
+                  onClick={() => {
+                    setGroup(group === g ? '' : String(g));
+                    select('');
+                  }}
+                >
+                  {g || '全部分组'} {c}
+                </button>
+              ))}
+            </div>
+            <ArrowDownWideNarrow />
+            <select
+              aria-label="排序"
+              value={sort}
+              onChange={(e) => {
+                order(e.target.value as SortKey);
+                select('');
+              }}
             >
-              <div>
-                <span className="font-medium">{server.name}</span>
-                <span className="ml-2 text-slate-500">{server.group} · {server.region || '--'}</span>
-              </div>
-              <div className="text-slate-500 space-x-2">
-                <span>CPU {formatPercent(server.cpuPercent, 0)}</span>
-                <span>RAM {formatPercent(server.ramPercent, 0)}</span>
-                <span>{resolvePrimaryIp(server, config.preferredIpVersion) || '--'}</span>
-              </div>
-            </li>
-          ))}
-        </ul>
+              {Object.entries(sorts).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </nav>
+        )}
       </div>
-    </main>
+      {error && (
+        <div role="alert" className="banner bad">
+          {error}
+          <button onClick={() => configure(true)}>检查设置</button>
+        </div>
+      )}
+      {firstRun ? (
+        <section className="empty">
+          <Server />
+          <h2>接入 CF-Server-Monitor</h2>
+          <p>
+            在 CFSM 后台的 API Token 管理中签发只读凭据（scope: 'read'）。
+            <br />
+            复制 cfsm_* Token，在设置中填写面板地址与凭据并测试连接。
+            <br />
+            uTools 仅将凭据存于本机 0600 文件，不同步到云端。
+          </p>
+          <button className="primary" onClick={() => configure(true)}>
+            打开设置
+          </button>
+        </section>
+      ) : (
+        <main ref={grid} tabIndex={-1} style={{ overflow: settings || detail ? 'hidden' : 'auto' }}>
+          {list.map((n) => (
+            <Card
+              key={n.id}
+              node={n}
+              active={current === n}
+              query={query}
+              preferred={config.preferredIpVersion}
+              select={() => select(n.id)}
+              run={run}
+            />
+          ))}
+          {!list.length && (
+            <section className="empty">
+              <h3>{!snapshot ? '暂无本地快照' : '没有匹配的节点'}</h3>
+              <button
+                onClick={() => {
+                  if (!nodes.length) void refresh(true);
+                  else {
+                    reset();
+                    u?.setSubInputValue?.('');
+                  }
+                }}
+              >
+                {nodes.length ? '清空筛选' : '刷新节点'}
+              </button>
+            </section>
+          )}
+        </main>
+      )}
+      {detail && current && <Detail toast={toast} node={current} run={run} close={() => expand(false)} />}
+      {settings && (
+        <Settings
+          config={config}
+          saved={saved}
+          close={() => configure(false)}
+          busy={busy}
+          clear={() => {
+            if (!bridge.clearCache().ok) return false;
+            cache(null);
+            reset();
+            fail('');
+            mark(false);
+            return true;
+          }}
+        />
+      )}
+      {toast && !detail && <output>{toast}</output>}
+      {current && (
+        <aside>
+          {list.length} 个节点 <span>↑ ↓ ← → 选择　 空格 详情　 ↵ {actions[config.defaultAction]}</span>
+        </aside>
+      )}
+    </div>
   );
 }
