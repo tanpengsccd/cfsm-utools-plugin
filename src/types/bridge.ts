@@ -35,6 +35,7 @@ export interface ExtendedUToolsApi extends UToolsApi {
 
 declare global {
   interface Window {
+    __cfsmPreloadError?: string;
     cfsmBridge?: CfsmBridge;
     utools?: ExtendedUToolsApi;
   }

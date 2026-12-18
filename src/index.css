@@ -667,3 +667,26 @@ mark {
   text-align: left;
   user-select: text;
 }
+.onboarding {
+  margin: auto;
+  width: 500px;
+  padding: 16px 24px;
+  overflow: auto;
+}
+.onboarding header {
+  justify-content: space-between;
+}
+.onboarding ol {
+  line-height: 1.8;
+  margin: 8px 0;
+  color: var(--muted);
+}
+.onboarding .scroll,
+.onboarding form > p {
+  padding: 0;
+}
+.onboarding .notice {
+  border-top: 1px solid var(--line);
+  margin-top: 4px;
+  padding-top: 10px;
+}

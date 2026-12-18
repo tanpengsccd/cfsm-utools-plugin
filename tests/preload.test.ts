@@ -17,7 +17,7 @@ interface PreloadExports {
   createBridge: (deps?: Record<string, unknown>) => CfsmBridge;
 }
 
-function loadPreloadCommonJs(fakeWindow?: Record<string, unknown>): {
+function loadPreloadCommonJs(fakeWindow?: Record<string, unknown>, requireFn?: (id: string) => unknown): {
   exports: PreloadExports;
   windowObj: Record<string, unknown> | undefined;
 } {
@@ -28,7 +28,7 @@ function loadPreloadCommonJs(fakeWindow?: Record<string, unknown>): {
   const wrapper = `(function(exports, require, module, __filename, __dirname, window) {\n${code}\n})`;
   const script = new vm.Script(wrapper, { filename: preloadPath });
   const fn = script.runInThisContext();
-  fn(mod.exports, localRequire, mod, preloadPath, path.dirname(preloadPath), fakeWindow);
+  fn(mod.exports, requireFn ?? localRequire, mod, preloadPath, path.dirname(preloadPath), fakeWindow);
   return { exports: mod.exports, windowObj: fakeWindow };
 }
 
@@ -110,11 +110,14 @@ describe('public/preload.js CommonJS bridge', () => {
       shellOpenExternal: vi.fn(),
     };
     const fakeWindow: Record<string, unknown> = { utools: mockUtools };
-    loadPreloadCommonJs(fakeWindow);
+    const loaded = loadPreloadCommonJs(fakeWindow);
+    expect(loaded.exports).toEqual({});
 
     expect(Object.keys(fakeWindow).sort()).toEqual(['cfsmBridge', 'utools']);
     expect(Object.isFrozen(fakeWindow.cfsmBridge)).toBe(true);
     const bridge = fakeWindow.cfsmBridge as CfsmBridge;
+    expect(bridge.loadConfig()).toEqual(preload.DEFAULT_CONFIG);
+    expect(bridge.loadSnapshot()).toBeNull();
     expect(bridge.getPlatform()).toEqual({
       isMacOS: true,
       isWindows: false,
@@ -123,6 +126,16 @@ describe('public/preload.js CommonJS bridge', () => {
       isDev: true,
       localDataPath: tmpDir,
     });
+  });
+
+  it('supports delayed host injection and reports module initialization errors', () => {
+    const win: Record<string, unknown> = {};
+    loadPreloadCommonJs(win);
+    win.utools = { getPluginLocalDataPath: () => tmpDir };
+    expect((win.cfsmBridge as CfsmBridge).getPlatform().localDataPath).toBe(tmpDir);
+    const failed = {};
+    loadPreloadCommonJs(failed, (id) => { throw new Error('Unavailable: ' + id); });
+    expect(failed).toEqual({ __cfsmPreloadError: 'Unavailable: fs' });
   });
 
   it('reads defaults, validates and persists config.json with 0o600 permissions, and recovers from corruption', () => {

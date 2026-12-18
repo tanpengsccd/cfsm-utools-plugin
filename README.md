@@ -11,8 +11,10 @@
 
 1. 在 CFSM 后台签发 `scope: 'read'` 的 `cfsm_*` 只读 API Token。
 2. 在项目目录运行 `npm ci` 和 `npm run build`，在 uTools 开发者工具中加载 `dist/plugin.json`。即使显示 `[dev]`，此清单也直接加载本地 `index.html`，无需启动服务器。更新后重新构建并重新加载清单。
-3. 输入 `VPS设置`，填写面板地址（例如 `https://panel.example.com`）和只读 Token，测试连接后保存。
+3. 输入 `CFSM`，直接在首次接入页填写面板地址（例如 `https://panel.example.com`）和只读 Token，测试连接后点击「保存并开始搜索」。右上角设置按钮可调整高级选项。
 4. 输入 `VPS` 查看节点。配置和快照仅保存在本机插件数据目录，不写入 uTools 云同步数据库。文件为明文，支持 POSIX 权限的系统使用 `0600`。
+
+请保留完整的 `dist/` 目录。`dist/package.json` 将 `preload.js` 声明为 CommonJS，避免旧版宿主继承仓库根目录的 ES 模块设置。若出现「Preload 桥接未加载」，请重新构建并加载完整目录，查看诊断卡片和开发者工具控制台中的错误。
 
 ## 热重载调试
 

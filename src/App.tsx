@@ -7,7 +7,6 @@ import {
   Settings2,
   Search,
   RefreshCw,
-  Server,
   ArrowDownWideNarrow,
 } from 'lucide-react';
 import { getBridge, isMockBridge } from './lib/mockBridge';
@@ -66,7 +65,30 @@ function Age({ time }: { time?: number }) {
   }, [time, now]);
   return formatRelativeTime(time);
 }
+function PreloadDiagnostic() {
+  const u = window.utools;
+  useLayoutEffect(() => {
+    hostCall(u?.onMainPush, () => [{ icon: 'logo.png', text: 'Preload 桥接未加载 · 回车查看修复步骤' }], () => true);
+  }, [u]);
+  return (
+    <div className="app">
+      <section className="empty welcome" role="alert">
+        <h2>Preload 桥接未加载</h2>
+        <p>uTools {hostCall(u?.getAppVersion) || '版本未知'} · 无法读取本机配置和节点快照</p>
+        <pre>{window.__cfsmPreloadError || '未收到 preload.js 的初始化信息'}</pre>
+        <p>请确认 dist 目录包含 preload.js 和 package.json，重新加载 dist/plugin.json。</p>
+        <p>若仍未恢复，请在插件开发者工具的控制台检查加载错误。</p>
+      </section>
+    </div>
+  );
+}
+
 export default function App() {
+  if (!window.cfsmBridge && !isMockBridge()) return <PreloadDiagnostic />;
+  return <Dashboard />;
+}
+
+function Dashboard() {
   const bridge = getBridge(),
     mock = isMockBridge(),
     u = window.utools;
@@ -241,7 +263,7 @@ export default function App() {
     hidden.current = false;
     show(true);
     setDark(dark());
-    configure(code === 'cfsm-settings' || item?.action === 'open-settings');
+    configure(code === 'cfsm-settings' || (ready(config) && item?.action === 'open-settings'));
     if (code !== 'cfsm-search' || !ready(config) || item?.action === 'open-settings') {
       hostCall(u?.removeSubInput);
       return;
@@ -513,22 +535,7 @@ export default function App() {
           <button onClick={() => configure(true)}>检查设置</button>
         </div>
       )}
-      {firstRun ? (
-        <section className="empty welcome">
-          <Server />
-          <h2>首次接入 CF-Server-Monitor 指引</h2>
-          <ol>
-            <li>在 CFSM 后台签发只读 API Token（scope: read）。</li>
-            <li>打开设置，填写面板地址与只读 Token。</li>
-            <li>点击「测试连接」，确认成功后点击「保存设置」。</li>
-          </ol>
-          <p>{mock ? '演示环境请勿输入真实凭据' : '凭据仅保存在本机（POSIX 文件权限 0600），不参与云同步。'}</p>
-          {guide && <button onClick={() => showGuide(false)}>返回节点</button>}
-          <button className="primary" onClick={() => configure(true)}>
-            打开设置
-          </button>
-        </section>
-      ) : (
+      {!firstRun && (
         <main ref={grid} tabIndex={-1} style={{ overflow: settings || detail ? 'hidden' : 'auto' }}>
           {list.map((n) => (
             <Card
@@ -562,8 +569,11 @@ export default function App() {
       {detail && current && (
         <Detail toast={settings ? '' : toast} node={current} run={run} close={() => expand(false)} />
       )}
-      {settings && (
+      {(settings || firstRun) && (
         <Settings
+          inline={firstRun && !settings}
+          advanced={() => configure(true)}
+          back={guide ? () => showGuide(false) : undefined}
           toast={toast}
           config={config}
           saved={saved}

@@ -9,6 +9,7 @@ import type { ExtendedUToolsApi } from '../src/types/bridge';
 afterEach(() => {
   cleanup();
   delete window.cfsmBridge;
+  delete window.__cfsmPreloadError;
   Reflect.deleteProperty(window, 'utools');
   localStorage.clear();
   vi.useRealTimers();
@@ -284,7 +285,7 @@ it('localizes DDNS, billing, overage actions and timestamps in details', () => {
     );
 });
 
-it.each(['baseUrl', 'apiToken'])('guides first entry without %s and opens settings on pick', (field) => {
+it.each(['baseUrl', 'apiToken'])('guides first entry without %s and keeps inline setup on pick', (field) => {
   const { bridge, api, enter } = host();
   vi.spyOn(bridge, 'loadConfig').mockReturnValue({ ...bridge.loadConfig(), [field]: '' });
   const fetch = vi.spyOn(bridge, 'fetchSnapshot');
@@ -293,7 +294,14 @@ it.each(['baseUrl', 'apiToken'])('guides first entry without %s and opens settin
   enter('CFSM');
   expect(screen.getByRole('heading', { name: /首次接入/ })).toBeVisible();
   expect(screen.getAllByRole('listitem')).toHaveLength(3);
-  click('打开设置');
+  expect(screen.queryByRole('article')).toBeNull();
+  expect(screen.queryByText('演示数据')).toBeNull();
+  expect(screen.getByLabelText('CFSM 面板地址')).toBeVisible();
+  expect(screen.getByLabelText('只读 API Token')).toBeVisible();
+  expect(screen.getByRole('button', { name: '测试连接' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '保存并开始搜索' })).toBeVisible();
+  click('设置');
+  expect(screen.getByRole('dialog')).toBeVisible();
   expect(screen.getByLabelText('CFSM 面板地址')).toBeVisible();
   click('取消');
   const [push, pick] = api.onMainPush.mock.calls[0];
@@ -301,6 +309,7 @@ it.each(['baseUrl', 'apiToken'])('guides first entry without %s and opens settin
   expect(option.text).toContain('未配置 CFSM');
   expect(pick({ option: { text: option.text } })).toBe(true);
   enter('sm 日本');
+  expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.getByLabelText('只读 API Token')).toBeVisible();
   expect(fetch).not.toHaveBeenCalled();
 });
@@ -325,4 +334,45 @@ it('shows a copyable error when startup fails', () => {
   expect(screen.getByRole('alert')).toHaveTextContent('CFSM 界面加载失败');
   click('复制错误信息');
   expect(copy).toHaveBeenCalledWith(expect.stringContaining('startup failure'));
+});
+
+
+it('never falls back to an existing browser demo when preload is missing', () => {
+  getBridge();
+  window.utools = { getAppVersion: () => '7.8.0' } as ExtendedUToolsApi;
+  window.__cfsmPreloadError = 'module initialization failed';
+  expect(getBridge).toThrow('Preload 桥接未加载');
+  render(<App />);
+  const alert = screen.getByRole('alert');
+  expect(alert).toHaveTextContent('Preload 桥接未加载');
+  expect(alert).toHaveTextContent('module initialization failed');
+  expect(alert).toHaveTextContent('7.8.0');
+  expect(screen.queryByRole('article')).toBeNull();
+  expect(screen.queryByText('演示数据')).toBeNull();
+});
+
+it('diagnoses missing preload even if it never ran', () => {
+  window.utools = {} as ExtendedUToolsApi;
+  render(<App />);
+  expect(screen.getByRole('alert')).toHaveTextContent('未收到 preload.js');
+  expect(screen.queryByRole('article')).toBeNull();
+});
+
+it('saves first-run credentials inline and starts the first sync', async () => {
+  const { bridge, enter } = host();
+  bridge.saveConfig({ baseUrl: '', apiToken: '' });
+  const fetch = vi.spyOn(bridge, 'fetchSnapshot').mockResolvedValue({
+    ok: true, snapshot: null, notModified: false, latencyMs: 0, warnings: [],
+  });
+  render(<App />);
+  enter('VPS');
+  fireEvent.change(screen.getByLabelText('CFSM 面板地址'), { target: { value: 'https://panel.example.com' } });
+  fireEvent.change(screen.getByLabelText('只读 API Token'), { target: { value: 'demo' } });
+  click('设置');
+  click('取消');
+  expect(screen.getByLabelText('只读 API Token')).toHaveValue('demo');
+  await act(async () => { click('保存并开始搜索'); });
+  expect(bridge.loadConfig().baseUrl).toBe('https://panel.example.com');
+  expect(fetch).toHaveBeenCalledWith({ force: true });
+  expect(screen.queryByText(/首次接入/)).toBeNull();
 });

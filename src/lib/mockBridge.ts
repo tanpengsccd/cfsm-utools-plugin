@@ -1005,13 +1005,15 @@ export function createMockBridge(): CfsmBridge {
 let mockBridgeSingleton: CfsmBridge | null = null;
 
 export function isMockBridge(): boolean {
-  return typeof window === 'undefined' || !window.cfsmBridge;
+  return typeof window === 'undefined' ||
+    (!window.cfsmBridge && typeof window.utools === 'undefined' && !window.__cfsmPreloadError);
 }
 
 export function getBridge(): CfsmBridge {
   if (typeof window !== 'undefined' && window.cfsmBridge) {
     return window.cfsmBridge;
   }
+  if (!isMockBridge()) throw new Error('Preload 桥接未加载');
   if (!mockBridgeSingleton) {
     mockBridgeSingleton = createMockBridge();
   }

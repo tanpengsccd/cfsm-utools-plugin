@@ -217,6 +217,12 @@ if (fs.existsSync(logoPath)) {
 // 3. 校验 preload.js 明文可读性与安全边界
 const preloadPath = path.join(DIST_DIR, pluginJson?.preload || 'preload.js');
 if (fs.existsSync(preloadPath)) {
+  const scope = path.join(DIST_DIR, 'package.json');
+  if (!fs.existsSync(scope) || JSON.parse(fs.readFileSync(scope, 'utf8')).type !== 'commonjs') {
+    fail('缺少 dist/package.json 的 CommonJS 声明，旧版宿主可能拒绝加载 preload.js');
+  } else {
+    pass('preload.js 使用独立 CommonJS 包作用域');
+  }
   const preloadCode = fs.readFileSync(preloadPath, 'utf8');
   const lines = preloadCode.split(/\r?\n/);
   const maxLineLen = Math.max(...lines.map((l) => l.length));
@@ -246,15 +252,15 @@ if (fs.existsSync(preloadPath)) {
     fail('preload.js 存在动态 require 调用');
   }
 
-  // 检查挂载在 window 上的命名空间（仅允许 window.cfsmBridge）
+  // 检查挂载在 window 上的命名空间（仅允许桥接对象及初始化失败信息）
   const windowAssigns = [...preloadCode.matchAll(/\bwindow\.([A-Za-z0-9_$]+)\s*=/g)].map((m) => m[1]);
-  const forbiddenWindowAssigns = windowAssigns.filter((prop) => prop !== 'cfsmBridge');
+  const forbiddenWindowAssigns = windowAssigns.filter((prop) => prop !== 'cfsmBridge' && prop !== '__cfsmPreloadError');
   if (forbiddenWindowAssigns.length > 0) {
     fail(`preload.js 在 window 上挂载了未授权属性：${forbiddenWindowAssigns.join(', ')}`);
   } else if (!windowAssigns.includes('cfsmBridge')) {
     fail('preload.js 未挂载 window.cfsmBridge');
   } else {
-    pass('preload.js 遵守最小暴露原则，仅挂载 window.cfsmBridge');
+    pass('preload.js 遵守最小暴露原则，仅暴露桥接对象及失败诊断');
   }
 
   // 检查禁用模式

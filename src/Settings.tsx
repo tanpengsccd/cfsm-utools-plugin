@@ -1,5 +1,5 @@
 import { useState, useRef, useLayoutEffect, type ReactNode } from 'react';
-import { X, Eye, EyeOff, ShieldCheck } from 'lucide-react';
+import { X, Eye, EyeOff, ShieldCheck, Settings2 } from 'lucide-react';
 import { getBridge, isMockBridge } from './lib/mockBridge';
 import type { PluginConfig, BridgeErrorCode } from './types/cfsm';
 
@@ -73,6 +73,9 @@ export function Modal({
 }
 
 export function Settings({
+  inline,
+  advanced,
+  back,
   config,
   close,
   saved,
@@ -80,6 +83,9 @@ export function Settings({
   busy,
   toast,
 }: {
+  inline: boolean;
+  advanced: () => void;
+  back?: () => void;
   toast: string;
   config: PluginConfig;
   close: () => void;
@@ -111,144 +117,166 @@ export function Settings({
       test(false);
     }
   }
-  return (
-    <Modal title="插件设置" close={close}>
-      <form
-        autoComplete="off"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!draft.apiToken.trim() || !draft.baseUrl.trim()) return fail(hint('CONFIG_MISSING'));
-          const result = getBridge().saveConfig(draft);
-          if (result.ok) saved(result.config);
-          else fail(hint(result.errorCode));
-        }}
-      >
-        <div className="scroll">
-          <p className="notice">
-            <ShieldCheck />
-            {isMockBridge()
-              ? '演示环境仅模拟连接，请勿输入真实凭据'
-              : '只读凭据仅存于本机 0600 文件，不同步到云端'}
-          </p>
-          <fieldset disabled={testing}>
+  const form = (
+    <form
+      autoComplete="off"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!draft.apiToken.trim() || !draft.baseUrl.trim()) return fail(hint('CONFIG_MISSING'));
+        const result = getBridge().saveConfig(draft);
+        if (result.ok) saved(result.config);
+        else fail(hint(result.errorCode));
+      }}
+    >
+      <div className="scroll">
+        <p className="notice">
+          <ShieldCheck />
+          {isMockBridge()
+            ? '演示环境仅模拟连接，请勿输入真实凭据'
+            : '只读凭据仅存于本机 0600 文件，不同步到云端'}
+        </p>
+        <fieldset disabled={testing}>
+          <label>
+            CFSM 面板地址
+            <input
+              required
+              type="url"
+              placeholder="https://panel.example.com"
+              value={draft.baseUrl}
+              onChange={(e) => patch({ baseUrl: e.target.value })}
+            />
+          </label>
+          <div className="row">
             <label>
-              CFSM 面板地址
+              只读 API Token
               <input
+                autoComplete="new-password"
                 required
-                type="url"
-                placeholder="https://panel.example.com"
-                value={draft.baseUrl}
-                onChange={(e) => patch({ baseUrl: e.target.value })}
+                type={visible ? 'text' : 'password'}
+                value={draft.apiToken}
+                onChange={(e) => patch({ apiToken: e.target.value })}
               />
             </label>
-            <div className="row">
-              <label>
-                只读 API Token
-                <input
-                  autoComplete="new-password"
-                  required
-                  type={visible ? 'text' : 'password'}
-                  value={draft.apiToken}
-                  onChange={(e) => patch({ apiToken: e.target.value })}
-                />
-              </label>
-              <button
-                type="button"
-                aria-label={visible ? '隐藏 Token' : '显示 Token'}
-                onClick={() => reveal(!visible)}
-              >
-                {visible ? <EyeOff /> : <Eye />}
-              </button>
-            </div>
-            <div className="row">
-              {(['defaultAction', 'theme'] as const).map((k) => (
-                <label key={k}>
-                  {k === 'theme' ? '主题模式' : '默认回车动作'}
-                  <select value={draft[k]} onChange={(e) => patch({ [k]: e.target.value })}>
-                    {Object.entries(k === 'theme' ? themes : actions).map(([key, label]) => (
-                      <option key={key} value={key}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ))}
-            </div>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={draft.autoHideAfterAction}
-                onChange={(e) => patch({ autoHideAfterAction: e.target.checked })}
-              />
-              操作后自动隐藏窗口
-            </label>
-            <details>
-              <summary>高级设置</summary>
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={draft.showHiddenServers}
-                  onChange={(e) => patch({ showHiddenServers: e.target.checked })}
-                />
-                显示隐藏节点
-              </label>
-              <label>
-                User-Agent
-                <input
-                  value={draft.customUserAgent}
-                  onChange={(e) => patch({ customUserAgent: e.target.value })}
-                />
-              </label>
+            <button
+              type="button"
+              aria-label={visible ? '隐藏 Token' : '显示 Token'}
+              onClick={() => reveal(!visible)}
+            >
+              {visible ? <EyeOff /> : <Eye />}
+            </button>
+          </div>
+          {!inline && (
+            <>
               <div className="row">
-                {(['refreshCooldownSec', 'ddnsRefreshIntervalSec'] as const).map((key, i) => (
-                  <label key={key}>
-                    {i ? 'DDNS 同步间隔（秒）' : '刷新冷却（秒）'}
-                    <input
-                      type="number"
-                      required
-                      min={i ? 60 : 30}
-                      max={i ? 86400 : 3600}
-                      value={draft[key] || ''}
-                      onChange={(e) => patch({ [key]: Number(e.target.value) })}
-                    />
+                {(['defaultAction', 'theme'] as const).map((k) => (
+                  <label key={k}>
+                    {k === 'theme' ? '主题模式' : '默认回车动作'}
+                    <select value={draft[k]} onChange={(e) => patch({ [k]: e.target.value })}>
+                      {Object.entries(k === 'theme' ? themes : actions).map(([key, label]) => (
+                        <option key={key} value={key}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
                   </label>
                 ))}
               </div>
-              <button
-                className="bad"
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  report('');
-                  fail('');
-                  if (clear()) report('已清除本地快照缓存');
-                  else fail(hint('STORAGE_ERROR'));
-                }}
-              >
-                清除本地快照缓存
-              </button>
-            </details>
-          </fieldset>
-        </div>
-        {error ? (
-          <p className="bad" role="alert">
-            {error}
-          </p>
-        ) : (
-          info && <p role="status">{info}</p>
-        )}
-        <footer>
-          <button type="button" disabled={testing} onClick={connect}>
-            {testing ? '测试中…' : '测试连接'}
-          </button>
-          <button type="button" onClick={close}>
-            取消
-          </button>
-          <button disabled={testing || busy} className="primary">
-            保存设置
-          </button>
-        </footer>
-      </form>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={draft.autoHideAfterAction}
+                  onChange={(e) => patch({ autoHideAfterAction: e.target.checked })}
+                />
+                操作后自动隐藏窗口
+              </label>
+              <details>
+                <summary>高级设置</summary>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={draft.showHiddenServers}
+                    onChange={(e) => patch({ showHiddenServers: e.target.checked })}
+                  />
+                  显示隐藏节点
+                </label>
+                <label>
+                  User-Agent
+                  <input
+                    value={draft.customUserAgent}
+                    onChange={(e) => patch({ customUserAgent: e.target.value })}
+                  />
+                </label>
+                <div className="row">
+                  {(['refreshCooldownSec', 'ddnsRefreshIntervalSec'] as const).map((key, i) => (
+                    <label key={key}>
+                      {i ? 'DDNS 同步间隔（秒）' : '刷新冷却（秒）'}
+                      <input
+                        type="number"
+                        required
+                        min={i ? 60 : 30}
+                        max={i ? 86400 : 3600}
+                        value={draft[key] || ''}
+                        onChange={(e) => patch({ [key]: Number(e.target.value) })}
+                      />
+                    </label>
+                  ))}
+                </div>
+                <button
+                  className="bad"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    report('');
+                    fail('');
+                    if (clear()) report('已清除本地快照缓存');
+                    else fail(hint('STORAGE_ERROR'));
+                  }}
+                >
+                  清除本地快照缓存
+                </button>
+              </details>
+            </>
+          )}
+        </fieldset>
+      </div>
+      {error ? (
+        <p className="bad" role="alert">
+          {error}
+        </p>
+      ) : (
+        info && <p role="status">{info}</p>
+      )}
+      <footer>
+        <button type="button" disabled={testing} onClick={connect}>
+          {testing ? '测试中…' : '测试连接'}
+        </button>
+        {!inline && <button type="button" onClick={close}>取消</button>}
+        {inline && back && <button type="button" onClick={back}>返回节点</button>}
+        <button disabled={testing || busy} className="primary">
+          {inline ? '保存并开始搜索' : '保存设置'}
+        </button>
+      </footer>
+    </form>
+  );
+  if (inline) {
+    return (
+      <section className="welcome onboarding">
+        <header>
+          <h2>首次接入 CF-Server-Monitor 指引</h2>
+          <button aria-label="设置" title="高级设置" onClick={advanced}><Settings2 /></button>
+        </header>
+        <ol>
+          <li>在 CFSM 后台签发只读 API Token（scope: read）。</li>
+          <li>填写面板地址与只读 Token。</li>
+          <li>点击「测试连接」，成功后选择「保存并开始搜索」。</li>
+        </ol>
+        {form}
+      </section>
+    );
+  }
+  return (
+    <Modal title="插件设置" close={close}>
+      {form}
       {toast && <output>{toast}</output>}
     </Modal>
   );
