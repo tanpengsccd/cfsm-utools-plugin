@@ -78,7 +78,9 @@ export function Settings({
   saved,
   clear,
   busy,
+  toast,
 }: {
+  toast: string;
   config: PluginConfig;
   close: () => void;
   saved: (c: PluginConfig) => void;
@@ -182,6 +184,14 @@ export function Settings({
             </label>
             <details>
               <summary>高级设置</summary>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={draft.showHiddenServers}
+                  onChange={(e) => patch({ showHiddenServers: e.target.checked })}
+                />
+                显示隐藏节点
+              </label>
               <label>
                 User-Agent
                 <input
@@ -239,6 +249,7 @@ export function Settings({
           </button>
         </footer>
       </form>
+      {toast && <output>{toast}</output>}
     </Modal>
   );
 }

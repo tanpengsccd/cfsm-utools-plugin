@@ -123,12 +123,15 @@ function computeDaysUntilExpire(expireDate: string, nowMs: number): number | nul
 
 function normalizeTrafficCalcType(raw: unknown): TrafficCalcType {
   const val = asString(raw).toLowerCase();
+  if (val === 'in') return 'dl';
+  if (val === 'out') return 'ul';
   if (val === 'dl' || val === 'ul' || val === 'max') return val;
   return 'total';
 }
 
 function normalizeTrafficOverageAction(raw: unknown): TrafficOverageAction {
   const val = asString(raw).toLowerCase();
+  if (val === 'stop') return 'shutdown';
   if (val === 'throttle' || val === 'shutdown') return val;
   return 'none';
 }

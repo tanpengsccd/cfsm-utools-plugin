@@ -1,5 +1,15 @@
 import { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { Monitor, Moon, Sun, Settings2, Search, RefreshCw, Server, ArrowDownWideNarrow } from 'lucide-react';
+import {
+  X,
+  Monitor,
+  Moon,
+  Sun,
+  Settings2,
+  Search,
+  RefreshCw,
+  Server,
+  ArrowDownWideNarrow,
+} from 'lucide-react';
 import { getBridge, isMockBridge } from './lib/mockBridge';
 import { normalizeSnapshot, computeFleetStats } from './lib/normalizer';
 import {
@@ -71,14 +81,28 @@ export default function App() {
     [toast, say] = useState('');
   const [system, setDark] = useState(dark),
     [visible, show] = useState(true);
+  const resolvedTheme = config.theme === 'system' ? (system ? 'dark' : 'light') : config.theme;
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const previous = root.style.colorScheme;
+    root.style.colorScheme = resolvedTheme;
+    root.dataset.theme = resolvedTheme;
+    return () => {
+      root.style.colorScheme = previous;
+      delete root.dataset.theme;
+    };
+  }, [resolvedTheme]);
+  const searchInput = useRef<HTMLInputElement>(null);
   const timer = useRef<number>(undefined),
     hidden = useRef(false),
     pending = useRef(false);
   const grid = useRef<HTMLDivElement>(null);
+  const allNodes = useMemo(() => normalizeSnapshot(snapshot), [snapshot]);
   const nodes = useMemo(
-    () => normalizeSnapshot(snapshot).filter((n) => config.showHiddenServers || !n.isHidden),
-    [snapshot, config.showHiddenServers],
+    () => allNodes.filter((n) => config.showHiddenServers || !n.isHidden),
+    [allNodes, config.showHiddenServers],
   );
+  const hiddenCount = allNodes.length - nodes.length;
   const index = useMemo(() => {
     let entries: ReturnType<typeof buildSearchIndex> | undefined;
     return () => (entries ??= buildSearchIndex(nodes));
@@ -238,9 +262,9 @@ export default function App() {
       void refresh(false);
   }
   // uTools 没有注销接口。稳定回调通过 ref 读取最新一次提交的索引和配置。
-  const latest = useRef({ enter, index });
+  const latest = useRef({ enter, index, includeHidden: config.showHiddenServers });
   useLayoutEffect(() => {
-    latest.current = { enter, index };
+    latest.current = { enter, index, includeHidden: config.showHiddenServers };
   });
   const registered = useRef(false);
   useLayoutEffect(() => {
@@ -249,7 +273,7 @@ export default function App() {
     let items: CfsmMainPushItem[] = [],
       chosen: CfsmMainPushItem | undefined;
     u.onMainPush?.(
-      (a) => (items = buildMainPushResults(latest.current.index(), a.payload, 6)),
+      (a) => (items = buildMainPushResults(latest.current.index(), a.payload, 6, latest.current.includeHidden)),
       (a) => {
         const option = a.option as CfsmMainPushItem;
         chosen =
@@ -301,6 +325,12 @@ export default function App() {
         return;
       }
       if (settings || e.altKey) return;
+      if (detail && (k === 'enter' || k === ' ' || k.startsWith('arrow'))) return;
+      if (guide && k === 'escape') {
+        e.preventDefault();
+        showGuide(false);
+        return;
+      }
       const el = e.target as HTMLElement;
       if (el.isContentEditable || el.matches?.('input,textarea,select,[contenteditable=true]')) {
         if (el.matches?.('input[type=search]') && (k === 'enter' || k === 'arrowdown')) {
@@ -348,72 +378,85 @@ export default function App() {
     return () => window.removeEventListener('keydown', keydown);
   });
   return (
-    <div className="app" data-theme={config.theme === 'system' ? (system ? 'dark' : 'light') : config.theme}>
-      <div className="tools">
-        {mock && (
-          <div className="preview">
-            <Search />
-            <input
-              aria-label="搜索节点"
-              type="search"
-              placeholder={placeholder}
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                select('');
-                showGuide(false);
-              }}
-            />
-            <small>演示数据</small>
-            <button onClick={() => showGuide(!guide)}>{guide ? '返回节点' : '引导'}</button>
-          </div>
-        )}
-        <nav>
-          <div className="strip">
-            {chips.map(([key, label, count]) => (
-              <button
-                key={key}
-                className={key === 'offline' && count ? 'bad' : key === 'online' ? 'good' : ''}
-                aria-pressed={filter === key}
-                onClick={() => {
-                  filterBy(filter === key ? 'all' : key);
+    <div className="app" data-theme={resolvedTheme}>
+      {!firstRun && (
+        <div className="tools">
+          {mock && (
+            <div className="preview">
+              <Search />
+              <input
+                ref={searchInput}
+                aria-label="搜索节点"
+                type="search"
+                placeholder={placeholder}
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
                   select('');
+                  showGuide(false);
                 }}
-              >
-                {label} <b>{count}</b>
-              </button>
-            ))}
-          </div>
-          <small className="age" title={unchanged ? '304 未变更' : '上次同步'}>
-            {busy ? '刷新中' : unchanged ? '304 未变更' : visible && <Age time={snapshot?.fetchedAt} />}
-          </small>
-          <button
-            title="强制刷新 · ⌘R"
-            aria-label="强制刷新"
-            disabled={busy || !ready(config)}
-            onClick={() => refresh(true)}
-          >
-            <RefreshCw className={busy ? 'spin' : ''} />
-          </button>
-          <button
-            title={'主题 · ' + themes[config.theme]}
-            aria-label="切换主题"
-            onClick={() => {
-              const theme = ({ system: 'light', light: 'dark', dark: 'system' } as const)[config.theme];
-              const result = bridge.saveConfig({ theme });
-              if (result.ok) {
-                setConfig(result.config);
-                notify(themes[theme]);
-              } else notify(hint(result.errorCode));
-            }}
-          >
-            <Theme />
-          </button>
-          <button title="设置 · ⌘," aria-label="设置" onClick={() => configure(true)}>
-            <Settings2 />
-          </button>
-        </nav>
-        {!firstRun && (
+              />
+              {query && (
+                <button
+                  aria-label="清空搜索"
+                  onClick={() => {
+                    setQuery('');
+                    select('');
+                    searchInput.current?.focus();
+                  }}
+                >
+                  <X />
+                </button>
+              )}
+              <small>演示数据</small>
+              <button onClick={() => showGuide(true)}>引导</button>
+            </div>
+          )}
+          <nav>
+            <div className="strip">
+              {chips.map(([key, label, count]) => (
+                <button
+                  key={key}
+                  className={key === 'offline' && count ? 'bad' : key === 'online' ? 'good' : ''}
+                  aria-pressed={filter === key}
+                  onClick={() => {
+                    filterBy(filter === key ? 'all' : key);
+                    select('');
+                  }}
+                >
+                  {label} <b>{count}</b>
+                </button>
+              ))}
+            </div>
+            <small className="age" title={unchanged ? '304 未变更' : '上次同步'}>
+              {busy ? '刷新中' : unchanged ? '304 未变更' : visible && <Age time={snapshot?.fetchedAt} />}
+            </small>
+            <button
+              title="强制刷新 · ⌘R"
+              aria-label="强制刷新"
+              disabled={busy || !ready(config)}
+              onClick={() => refresh(true)}
+            >
+              <RefreshCw className={busy ? 'spin' : ''} />
+            </button>
+            <button
+              title={'主题 · ' + themes[config.theme]}
+              aria-label="切换主题"
+              onClick={() => {
+                const theme = ({ system: 'light', light: 'dark', dark: 'system' } as const)[config.theme];
+                const result = bridge.saveConfig({ theme });
+                if (result.ok) {
+                  setConfig(result.config);
+                  notify(themes[theme]);
+                } else notify(hint(result.errorCode));
+              }}
+            >
+              <Theme />
+            </button>
+            <button title="设置 · ⌘," aria-label="设置" onClick={() => configure(true)}>
+              <Settings2 />
+            </button>
+          </nav>
           <nav>
             <div className="strip groups">
               {[['', stats.total], ...Object.entries(stats.groups)].map(([g, c]) => (
@@ -445,9 +488,9 @@ export default function App() {
               ))}
             </select>
           </nav>
-        )}
-      </div>
-      {error && (
+        </div>
+      )}
+      {error && !firstRun && (
         <div role="alert" className="banner bad">
           {error}
           <button onClick={() => configure(true)}>检查设置</button>
@@ -464,6 +507,7 @@ export default function App() {
             <br />
             uTools 仅将凭据存于本机 0600 文件，不同步到云端。
           </p>
+          {guide && <button onClick={() => showGuide(false)}>返回节点</button>}
           <button className="primary" onClick={() => configure(true)}>
             打开设置
           </button>
@@ -499,9 +543,12 @@ export default function App() {
           )}
         </main>
       )}
-      {detail && current && <Detail toast={toast} node={current} run={run} close={() => expand(false)} />}
+      {detail && current && (
+        <Detail toast={settings ? '' : toast} node={current} run={run} close={() => expand(false)} />
+      )}
       {settings && (
         <Settings
+          toast={toast}
           config={config}
           saved={saved}
           close={() => configure(false)}
@@ -516,10 +563,18 @@ export default function App() {
           }}
         />
       )}
-      {toast && !detail && <output>{toast}</output>}
-      {current && (
+      {toast && !settings && !(detail && current) && <output>{toast}</output>}
+      {!firstRun && (
         <aside>
-          {list.length} 个节点 <span>↑ ↓ ← → 选择　 空格 详情　 ↵ {actions[config.defaultAction]}</span>
+          <div>
+            {list.length} 个节点{' '}
+            {hiddenCount > 0 && (
+              <button className="hiddenCount" onClick={() => configure(true)}>
+                已隐藏 {hiddenCount} 台
+              </button>
+            )}
+          </div>{' '}
+          <span>↑ ↓ ← → 选择　 空格 详情　 ↵ {actions[config.defaultAction]}</span>
         </aside>
       )}
     </div>

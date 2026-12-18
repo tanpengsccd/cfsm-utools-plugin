@@ -4,7 +4,7 @@
 body {
   margin: 0;
 }
-.app {
+:root {
   --bg: #f3f5f7;
   --panel: white;
   --text: #192431;
@@ -15,6 +15,13 @@ body {
   --green: #11a489;
   --danger: #c12d52;
   --amber: #a35a08;
+}
+html,
+body {
+  background-color: var(--bg);
+  color: var(--text);
+}
+.app {
   height: 100dvh;
   display: flex;
   flex-direction: column;
@@ -28,7 +35,7 @@ body {
     sans-serif;
   font-variant-numeric: tabular-nums;
 }
-.app[data-theme='dark'] {
+:root[data-theme='dark'] {
   color-scheme: dark;
   --bg: #14181e;
   --panel: #1d232b;
@@ -325,11 +332,13 @@ article footer {
   padding: 4px 0;
 }
 .buttons {
-  gap: 1px;
+  gap: 4px;
   margin-left: auto;
   flex: none;
 }
 .buttons button {
+  min-width: 28px;
+  min-height: 28px;
   padding: 5px;
 }
 .buttons svg {
@@ -588,4 +597,49 @@ output {
   bottom: 60px;
   transform: none;
   max-width: 85vw;
+}
+input[type='search']::-webkit-search-cancel-button {
+  display: none;
+}
+.app:has(.preview input:focus) article[aria-current='true'] {
+  border-color: var(--line);
+  box-shadow: none;
+}
+.hiddenCount {
+  padding: 0 4px;
+  color: var(--accent);
+}
+.empty h3 {
+  color: var(--text);
+}
+.empty button:not(.primary) {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 6px 12px;
+  margin-right: 6px;
+}
+.empty button:not(.primary):hover {
+  border-color: var(--green);
+}
+.source {
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.source + .metrics {
+  margin-top: 5px;
+}
+mark {
+  padding: 0 1px;
+}
+@container (max-width:335px) {
+  article footer {
+    gap: 3px;
+  }
+  .expiry {
+    display: none;
+  }
 }

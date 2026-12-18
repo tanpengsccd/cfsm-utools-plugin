@@ -18,7 +18,7 @@ import {
   isHighTrafficServer,
 } from './normalizer';
 
-const REGION_ALIASES: Record<string, string> = {
+export const REGION_ALIASES: Record<string, string> = {
   HK: '香港 hongkong',
   JP: '日本 东京 大阪 tokyo osaka japan',
   SG: '新加坡 狮城 singapore',
@@ -513,6 +513,7 @@ export function buildMainPushResults(
   serversOrIndex: ServerSearchEntry[] | ServerCardItem[],
   rawPayload: unknown,
   maxItems = 6,
+  includeHidden = false,
 ): CfsmMainPushItem[] {
   const limit = Math.max(1, Math.min(20, Math.trunc(maxItems) || 6));
   const payloadStr = typeof rawPayload === 'string' ? rawPayload : '';
@@ -531,7 +532,7 @@ export function buildMainPushResults(
 
   const results = searchServers(serversOrIndex, {
     query,
-    includeHidden: false,
+    includeHidden,
     sort: 'smart',
   }).slice(0, limit);
 

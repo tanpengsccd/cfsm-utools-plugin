@@ -1,3 +1,5 @@
+import { match } from 'pinyin-pro';
+import { REGION_ALIASES } from './lib/search';
 import { Copy, SquareTerminal, ExternalLink, FileCode2, ChevronRight } from 'lucide-react';
 import type { ServerCardItem as Node, DefaultActionKey, PluginConfig } from './types/cfsm';
 import { isHighTrafficServer, isExpiringServer } from './lib/normalizer';
@@ -60,20 +62,71 @@ function Bar({ value }: { value: number | null }) {
     </div>
   );
 }
-function Highlight({ name, query }: { name: string; query: string }) {
-  const word = query
+function range(text: string, term: string) {
+  const start = text.toLowerCase().indexOf(term);
+  if (start >= 0) return [start, start + term.length] as const;
+  if (!/[一-龥]/.test(text) || !/[a-z]/.test(term)) return;
+  const positions = match(text, term, { continuous: true });
+  if (positions?.length) return [positions[0], positions[positions.length - 1] + 1] as const;
+}
+
+function highlights(n: Node, query: string) {
+  const terms = query
     .toLowerCase()
     .split(/\s+/)
-    .find((w) => w && name.toLowerCase().includes(w));
-  if (!word) return name;
-  const i = name.toLowerCase().indexOf(word);
-  return (
-    <>
-      {name.slice(0, i)}
-      <mark>{name.slice(i, i + word.length)}</mark>
-      {name.slice(i + word.length)}
-    </>
-  );
+    .filter((t) => t && !t.startsWith('@') && !t.startsWith('status:'));
+  if (!terms.length) return { title: n.name };
+  const marked = new Set<number>();
+  let source;
+  for (const token of terms) {
+    const term = token.replace(/^(?:group|g|region|r|tag|t|provider|p):/, '');
+    if (!term) continue;
+    const hit = range(n.name, term);
+    if (hit) {
+      for (let i = hit[0]; i < hit[1]; i++) marked.add(i);
+      continue;
+    }
+    if (source) continue;
+    const a = n.assetMeta;
+    const fields = [
+      ['地区', n.region],
+      ['IP', n.ipv4],
+      ['IP', n.ipv6],
+      ['DDNS', n.ddns?.domains.join(' ') || ''],
+      ['SSH', a.sshAlias + ' ' + a.sshHost],
+      ['实例', a.instanceId],
+      ['地区', REGION_ALIASES[n.region] || ''],
+      ['标签', n.tags.join(' ')],
+      ['分组', n.group],
+      ['厂商', a.provider],
+      ['用途', a.purpose],
+      ['备注', n.note],
+      ['系统', [n.id, n.os, n.arch, n.cpuInfo].join(' ')],
+    ];
+    for (const [label, text] of fields) {
+      const found = range(text, term);
+      if (!found) continue;
+      const [start, end] = found;
+      source = (
+        <div className="source" title={text}>
+          命中{label}：{start > 6 ? '…' : ''}
+          {text.slice(Math.max(0, start - 6), start)}
+          <mark>{text.slice(start, end)}</mark>
+          {text.slice(end, end + 10)}
+          {text.length > end + 10 ? '…' : ''}
+        </div>
+      );
+      break;
+    }
+  }
+  const title = [];
+  for (let i = 0; i < n.name.length;) {
+    const start = i++;
+    while (i < n.name.length && marked.has(i) === marked.has(start)) i++;
+    const chunk = n.name.slice(start, i);
+    title.push(marked.has(start) ? <mark key={start}>{chunk}</mark> : chunk);
+  }
+  return { title, source };
 }
 export function Card({
   node: n,
@@ -88,6 +141,7 @@ export function Card({
   select: () => void;
   preferred: PluginConfig['preferredIpVersion'];
 }) {
+  const { title, source } = highlights(n, query);
   const expiry = formatExpiryText(n.daysUntilExpire, n.expireDate);
   const ip = resolvePrimaryIp(n, preferred) || n.ddns?.domains[0];
   const metrics = [
@@ -107,9 +161,7 @@ export function Card({
     >
       <header>
         <i title={n.isOnline ? '在线' : '离线'} className={n.isOnline ? 'good' : 'bad'} />
-        <strong title={n.name}>
-          <Highlight name={n.name} query={query} />
-        </strong>
+        <strong title={n.name}>{title}</strong>
         <small>{[n.region, n.group].filter(Boolean).join(' · ')}</small>
         {!n.isOnline && <small className="bad">离线</small>}
         {isExpiringServer(n) && (
@@ -120,6 +172,7 @@ export function Card({
         {isHighTrafficServer(n) && <small className="bad">流量{pct(n.trafficUsedPercent, 0)}</small>}
         {n.ddns?.ipDrifted && <small className="warn">DDNS漂移</small>}
       </header>
+      {source}
       <div className="metrics">
         {metrics.map(([label, v, sub]) => (
           <div key={label}>
@@ -155,7 +208,9 @@ export function Card({
         </button>
         <span title={expiry.text}>
           {cost(n)}
-          {!isExpiringServer(n) && n.daysUntilExpire !== null ? ' · ' + n.daysUntilExpire + '天' : ''}
+          {!isExpiringServer(n) && n.daysUntilExpire !== null && (
+            <span className="expiry"> · {n.daysUntilExpire}天</span>
+          )}
         </span>
         <Buttons node={n} run={run} />
       </footer>
@@ -166,7 +221,18 @@ export function Card({
 export function Detail({ node: n, run, close, toast }: Props & { close: () => void; toast: string }) {
   const a = n.assetMeta,
     d = n.ddns;
-  const date = (t: number) => (t ? new Date(t).toLocaleString() : '—');
+  const date = (t: number) =>
+    t
+      ? new Date(t).toLocaleString('zh-CN', {
+          hour12: false,
+          year: 'numeric',
+          month: 'numeric',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      : '—';
   const copy = (v: string) =>
     v && (
       <button key={v} title="点击复制" onClick={() => run(n, 'copy', v)}>
@@ -199,8 +265,14 @@ export function Detail({ node: n, run, close, toast }: Props & { close: () => vo
       实时速率: speed(n),
       本月累计: '↑ ' + bytes(n.netTxMonthlyBytes) + ' ↓ ' + bytes(n.netRxMonthlyBytes),
       月流量: traffic(n) + ' · ' + pct(n.trafficUsedPercent),
-      计费方式: n.trafficCalcType + ' · 每月 ' + n.resetDay + ' 日重置',
-      超额处理: n.trafficOverageAction + (n.trafficThrottleKbps ? ' ' + n.trafficThrottleKbps + ' kb/s' : ''),
+      计费方式:
+        { total: '双向总计', max: '取单向最大', ul: '仅出站', dl: '仅入站' }[n.trafficCalcType] +
+        ' · 每月 ' +
+        n.resetDay +
+        ' 日重置',
+      超额处理:
+        { none: '仅告警', throttle: '限速', shutdown: '停机' }[n.trafficOverageAction] +
+        (n.trafficThrottleKbps ? ' ' + n.trafficThrottleKbps + ' kb/s' : ''),
       ...Object.fromEntries(
         [n.threeNet.ct, n.threeNet.cu, n.threeNet.cm, n.threeNet.bd].map((s) => [
           s.label,
@@ -214,13 +286,17 @@ export function Detail({ node: n, run, close, toast }: Props & { close: () => vo
           域名: d.domains.map(copy),
           状态: [
             d.enabled ? '启用' : '停用',
-            d.ipDrifted ? 'IP 漂移' : '未检测到漂移',
-            d.lastStatus,
+            d.ipDrifted ? 'IP 已漂移' : '未检测到漂移',
+            d.lastStatus === 'error' || d.lastStatus === 'failed' ? '同步失败' : '',
             d.lastError,
           ]
             .filter(Boolean)
             .join(' · '),
-          记录: [d.recordTypes, 'TTL ' + d.ttl, d.proxied ? '代理' : '直连'].join(' · '),
+          记录: [
+            { both: 'IPv4+IPv6', A: 'IPv4', AAAA: 'IPv6' }[d.recordTypes],
+            'TTL ' + d.ttl,
+            d.proxied ? '代理' : '直连',
+          ].join(' · '),
           上次同步: date(d.lastSyncedAt),
           'IPv4 同步 → 当前': (d.lastSyncedIpv4 || '—') + ' → ' + (n.ipv4 || '—'),
           'IPv6 同步 → 当前': (d.lastSyncedIpv6 || '—') + ' → ' + (n.ipv6 || '—'),

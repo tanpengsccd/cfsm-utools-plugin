@@ -106,6 +106,7 @@ it('tests draft credentials, explains WAF and persists theme and default action'
   click('保存设置');
   expect(bridge.loadConfig()).toMatchObject({ theme: 'dark', defaultAction: 'details' });
   expect(document.querySelector('.app')).toHaveAttribute('data-theme', 'dark');
+  expect(document.documentElement.style.colorScheme).toBe('dark');
   key('Enter');
   expect(screen.getByRole('dialog')).toBeVisible();
   key('Escape');
@@ -115,16 +116,14 @@ it('tests draft credentials, explains WAF and persists theme and default action'
 
 it('keeps cards on failed force refresh and allows retry', async () => {
   const { bridge } = host();
-  const fetch = vi
-    .spyOn(bridge, 'fetchSnapshot')
-    .mockResolvedValueOnce({
-      ok: false,
-      notModified: false,
-      snapshot: null,
-      latencyMs: 1,
-      warnings: [],
-      errorCode: 'AUTH_FAILED',
-    });
+  const fetch = vi.spyOn(bridge, 'fetchSnapshot').mockResolvedValueOnce({
+    ok: false,
+    notModified: false,
+    snapshot: null,
+    latencyMs: 1,
+    warnings: [],
+    errorCode: 'AUTH_FAILED',
+  });
   render(<App />);
   click('强制刷新');
   expect(await screen.findByRole('alert')).toHaveTextContent('401/403');
@@ -159,15 +158,13 @@ it('preserves subinput and selection on silent 304 and stops timers on exit', as
   vi.useFakeTimers();
   const { bridge, api, enter } = host();
   vi.spyOn(bridge, 'loadSnapshot').mockReturnValue(buildMockSnapshot(Date.now() - 31000));
-  const fetch = vi
-    .spyOn(bridge, 'fetchSnapshot')
-    .mockResolvedValue({
-      ok: true,
-      snapshot: buildMockSnapshot(),
-      latencyMs: 12,
-      notModified: true,
-      warnings: [],
-    });
+  const fetch = vi.spyOn(bridge, 'fetchSnapshot').mockResolvedValue({
+    ok: true,
+    snapshot: buildMockSnapshot(),
+    latencyMs: 12,
+    notModified: true,
+    warnings: [],
+  });
   render(<App />);
   enter('VPS');
   act(() => {
@@ -197,4 +194,91 @@ it('shows onboarding with no credentials and handles settings entry', () => {
   enter('SM设置', 'cfsm-settings');
   expect(screen.getByRole('dialog')).toBeVisible();
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it('keeps list actions out of modal content and moves the toast into the top dialog', () => {
+  const copy = vi.spyOn(getBridge(), 'copyText');
+  render(<App />);
+  key('Enter');
+  key(' ');
+  const drawer = screen.getByRole('dialog');
+  expect(drawer.querySelector('output')).toHaveTextContent('已复制');
+  const body = within(drawer).getByText('运行时长');
+  for (const key of ['Enter', 'ArrowRight', ' ']) fireEvent.keyDown(body, { key });
+  expect(copy).toHaveBeenCalledTimes(1);
+  expect(drawer).toBeVisible();
+  expect(cards()[0]).toHaveAttribute('aria-current', 'true');
+  key(',', true);
+  const settings = screen.getByRole('dialog', { name: '插件设置' });
+  expect(settings.querySelector('output')).toHaveTextContent('已复制');
+  expect(drawer.querySelector('output')).toBeNull();
+});
+
+it('marks initials and explains region, note, network and asset matches', () => {
+  render(<App />);
+  const search = (value: string) => fireEvent.change(screen.getByRole('searchbox'), { target: { value } });
+  const card = (name: RegExp) => screen.getByRole('article', { name });
+  search('xg');
+  expect(card(/香港/).querySelector('strong mark')).toHaveTextContent('香港');
+  expect(card(/东京/).querySelector('.source')).toHaveTextContent('命中备注');
+  expect(card(/东京/).querySelector('.source mark')).toHaveTextContent('需关');
+  search('dj');
+  expect(card(/东京/).querySelector('strong mark')).toHaveTextContent('东京');
+  for (const [term, field] of [
+    ['HK', '地区'],
+    ['192.0.2.11', 'IP'],
+    ['ExampleCloud', '厂商'],
+    ['日常办公', '用途'],
+  ]) {
+    search(term);
+    expect(card(/香港/).querySelector('.source')).toHaveTextContent('命中' + field);
+    expect(card(/香港/).querySelector('.source mark')).toHaveTextContent(term);
+  }
+});
+
+it('reveals hidden nodes through advanced settings and updates main push', () => {
+  const { bridge, api } = host();
+  render(<App />);
+  const push = api.onMainPush.mock.calls[0][0];
+  expect(push({ payload: 'VPS 台北' })).toHaveLength(0);
+  click('已隐藏 1 台');
+  fireEvent.click(screen.getByText('高级设置'));
+  fireEvent.click(screen.getByLabelText('显示隐藏节点'));
+  click('保存设置');
+  expect(bridge.loadConfig().showHiddenServers).toBe(true);
+  expect(cards()).toHaveLength(8);
+  expect(screen.queryByText('已隐藏 1 台')).toBeNull();
+  expect(push({ payload: 'VPS 台北' })).toHaveLength(1);
+});
+
+it('hides inactive filters in guide and supports clear and first down arrow', () => {
+  render(<App />);
+  click('引导');
+  expect(screen.queryByRole('searchbox')).toBeNull();
+  expect(screen.queryByRole('navigation')).toBeNull();
+  key('Escape');
+  const search = screen.getByRole('searchbox');
+  fireEvent.change(search, { target: { value: 'no-matching-node' } });
+  expect(screen.getByText('没有匹配的节点')).toBeVisible();
+  click('清空搜索');
+  expect(search).toHaveFocus();
+  fireEvent.keyDown(search, { key: 'ArrowDown' });
+  expect(screen.getByRole('main')).toHaveFocus();
+  expect(cards()[0]).toHaveAttribute('aria-current', 'true');
+});
+
+it('localizes DDNS, billing, overage actions and timestamps in details', () => {
+  render(<App />);
+  click('DDNS漂移 1');
+  key(' ');
+  const drawer = screen.getByRole('dialog');
+  expect(drawer).toHaveTextContent('启用 · IP 已漂移');
+  expect(drawer).not.toHaveTextContent('· ok');
+  expect(drawer).toHaveTextContent('IPv4+IPv6');
+  expect(drawer).toHaveTextContent('双向总计');
+  expect(drawer).toHaveTextContent('仅告警');
+  for (const label of ['上次同步', '最后上报'])
+    expect(within(drawer).getByText(label).nextElementSibling).toHaveTextContent(
+      /^\d{4}\/\d{1,2}\/\d{1,2} \d{2}:\d{2}:\d{2}$/,
+    );
 });
