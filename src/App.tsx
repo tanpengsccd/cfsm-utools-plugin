@@ -45,8 +45,16 @@ const shortcuts: Record<string, DefaultActionKey> = {
   i: 'details',
 };
 const ready = (c: PluginConfig) => Boolean(c.baseUrl && c.apiToken);
+// 各个宿主能力独立降级，避免单个旧接口阻断后续生命周期注册。
+function hostCall<A extends unknown[], R>(method: ((...args: A) => R) | undefined, ...args: A) {
+  try {
+    if (typeof method === 'function') return method.apply(window.utools, args);
+  } catch {
+    return undefined;
+  }
+}
 const dark = () =>
-  window.utools?.isDarkColors?.() ?? window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
+  hostCall(window.utools?.isDarkColors) ?? window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
 function Age({ time }: { time?: number }) {
   const [now, tick] = useState(Date.now);
   useEffect(() => {
@@ -190,7 +198,8 @@ export default function App() {
       cache(null);
       bridge.clearCache();
     }
-    if (changed || !snapshot) void refresh(true);
+    if (!ready(config) || !snapshot) setupSearch('', false);
+    if (changed || !snapshot?.rawServers.length) void refresh(true);
   }
   const run: Run = async (n, key, value) => {
     if (key === 'details') {
@@ -223,7 +232,7 @@ export default function App() {
         message = '已复制 ' + text;
       }
       notify(message);
-      if (!hidden.current && config.autoHideAfterAction) u?.hideMainWindow?.();
+      if (!hidden.current && config.autoHideAfterAction) hostCall(u?.hideMainWindow);
     } catch {
       notify('操作失败，请检查系统权限');
     }
@@ -233,8 +242,8 @@ export default function App() {
     show(true);
     setDark(dark());
     configure(code === 'cfsm-settings' || item?.action === 'open-settings');
-    if (code !== 'cfsm-search') {
-      u?.removeSubInput?.();
+    if (code !== 'cfsm-search' || !ready(config) || item?.action === 'open-settings') {
+      hostCall(u?.removeSubInput);
       return;
     }
     const target =
@@ -245,8 +254,13 @@ export default function App() {
       select(target.id);
       expand(true);
     }
-    let initializing = Boolean(target);
-    u?.setSubInput?.(
+    setupSearch(initial, Boolean(target));
+    if (!snapshot || Date.now() - snapshot.fetchedAt > config.refreshCooldownSec * 1000)
+      void refresh(false);
+  }
+  function setupSearch(initial: string, initializing: boolean) {
+    hostCall(
+      u?.setSubInput,
       ({ text }) => {
         if (initializing && text === initial) return;
         initializing = false;
@@ -257,14 +271,12 @@ export default function App() {
       placeholder,
       true,
     );
-    if (initial) u?.setSubInputValue?.(initial);
-    if (ready(config) && (!snapshot || Date.now() - snapshot.fetchedAt > config.refreshCooldownSec * 1000))
-      void refresh(false);
+    if (initial) hostCall(u?.setSubInputValue, initial);
   }
   // uTools 没有注销接口。稳定回调通过 ref 读取最新一次提交的索引和配置。
-  const latest = useRef({ enter, index, includeHidden: config.showHiddenServers });
+  const latest = useRef({ enter, index, includeHidden: config.showHiddenServers, configured: ready(config) });
   useLayoutEffect(() => {
-    latest.current = { enter, index, includeHidden: config.showHiddenServers };
+    latest.current = { enter, index, includeHidden: config.showHiddenServers, configured: ready(config) };
   });
   const registered = useRef(false);
   useLayoutEffect(() => {
@@ -272,8 +284,13 @@ export default function App() {
     registered.current = true;
     let items: CfsmMainPushItem[] = [],
       chosen: CfsmMainPushItem | undefined;
-    u.onMainPush?.(
-      (a) => (items = buildMainPushResults(latest.current.index(), a.payload, 6, latest.current.includeHidden)),
+    hostCall(
+      u.onMainPush,
+      (a) => {
+        const { index, includeHidden, configured } = latest.current;
+        items = buildMainPushResults(index(), a.payload, 6, includeHidden, configured);
+        return items;
+      },
       (a) => {
         const option = a.option as CfsmMainPushItem;
         chosen =
@@ -283,11 +300,11 @@ export default function App() {
         return true;
       },
     );
-    u.onPluginEnter?.((a) => {
+    hostCall(u?.onPluginEnter, (a) => {
       latest.current.enter(a.code, a.type, a.payload, chosen ?? a.option);
       chosen = undefined;
     });
-    u.onPluginOut?.(() => {
+    hostCall(u?.onPluginOut, () => {
       hidden.current = true;
       show(false);
       clearTimeout(timer.current);
@@ -497,16 +514,15 @@ export default function App() {
         </div>
       )}
       {firstRun ? (
-        <section className="empty">
+        <section className="empty welcome">
           <Server />
-          <h2>接入 CF-Server-Monitor</h2>
-          <p>
-            在 CFSM 后台的 API Token 管理中签发只读凭据（scope: 'read'）。
-            <br />
-            复制 cfsm_* Token，在设置中填写面板地址与凭据并测试连接。
-            <br />
-            uTools 仅将凭据存于本机 0600 文件，不同步到云端。
-          </p>
+          <h2>首次接入 CF-Server-Monitor 指引</h2>
+          <ol>
+            <li>在 CFSM 后台签发只读 API Token（scope: read）。</li>
+            <li>打开设置，填写面板地址与只读 Token。</li>
+            <li>点击「测试连接」，确认成功后点击「保存设置」。</li>
+          </ol>
+          <p>{mock ? '演示环境请勿输入真实凭据' : '凭据仅保存在本机（POSIX 文件权限 0600），不参与云同步。'}</p>
           {guide && <button onClick={() => showGuide(false)}>返回节点</button>}
           <button className="primary" onClick={() => configure(true)}>
             打开设置
@@ -533,7 +549,7 @@ export default function App() {
                   if (!nodes.length) void refresh(true);
                   else {
                     reset();
-                    u?.setSubInputValue?.('');
+                    hostCall(u?.setSubInputValue, '');
                   }
                 }}
               >

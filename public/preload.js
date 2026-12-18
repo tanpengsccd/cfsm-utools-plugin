@@ -210,27 +210,22 @@ function buildSshCommand(validated) {
   return parts.join(' ');
 }
 
+// 部分宿主版本缺少接口，或在插件初始化时抛出异常。
+function callHost(api, method, fallback, ...args) {
+  try {
+    return typeof api?.[method] === 'function' ? api[method](...args) : fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
 function resolveLocalDataDir(utoolsApi, overrideDir) {
-  if (overrideDir && typeof overrideDir === 'string') {
-    return path.resolve(overrideDir);
-  }
-  if (utoolsApi && typeof utoolsApi.getPluginLocalDataPath === 'function') {
-    const dir = utoolsApi.getPluginLocalDataPath();
-    if (dir && typeof dir === 'string') {
-      return dir;
-    }
-  }
-  if (utoolsApi && typeof utoolsApi.getPath === 'function') {
-    try {
-      const userData = utoolsApi.getPath('userData');
-      if (userData && typeof userData === 'string') {
-        return path.join(userData, 'cfsm-utools-plugin');
-      }
-    } catch (_) {
-      // 回退到用户主目录
-    }
-  }
-  return path.join(os.homedir(), '.cfsm-utools-plugin');
+  if (typeof overrideDir === 'string' && overrideDir) return path.resolve(overrideDir);
+  const dir = callHost(utoolsApi, 'getPluginLocalDataPath', null);
+  if (typeof dir === 'string' && dir.trim()) return dir;
+  const userData = callHost(utoolsApi, 'getPath', null, 'userData');
+  const root = typeof userData === 'string' && userData.trim() ? userData : os.homedir();
+  return path.join(root, '.cfsm-utools-plugin');
 }
 
 function ensureDirectory(dirPath) {
@@ -696,28 +691,12 @@ function createBridge(deps = {}) {
   }
 
   function getPlatform() {
-    const isMacOS = typeof utoolsApi?.isMacOS === 'function'
-      ? Boolean(utoolsApi.isMacOS())
-      : platformName === 'darwin';
-    const isWindows = typeof utoolsApi?.isWindows === 'function'
-      ? Boolean(utoolsApi.isWindows())
-      : platformName === 'win32';
-    const isLinux = typeof utoolsApi?.isLinux === 'function'
-      ? Boolean(utoolsApi.isLinux())
-      : platformName === 'linux';
-    const isDarkColors = typeof utoolsApi?.isDarkColors === 'function'
-      ? Boolean(utoolsApi.isDarkColors())
-      : false;
-    const isDev = typeof utoolsApi?.isDev === 'function'
-      ? Boolean(utoolsApi.isDev())
-      : false;
-
     return {
-      isMacOS,
-      isWindows,
-      isLinux,
-      isDarkColors,
-      isDev,
+      isMacOS: Boolean(callHost(utoolsApi, 'isMacOS', platformName === 'darwin')),
+      isWindows: Boolean(callHost(utoolsApi, 'isWindows', platformName === 'win32')),
+      isLinux: Boolean(callHost(utoolsApi, 'isLinux', platformName === 'linux')),
+      isDarkColors: Boolean(callHost(utoolsApi, 'isDarkColors', false)),
+      isDev: Boolean(callHost(utoolsApi, 'isDev', false)),
       localDataPath: getDataDir(),
     };
   }
@@ -1042,11 +1021,7 @@ function createBridge(deps = {}) {
 
   function copyText(text) {
     const content = String(text ?? '');
-    if (utoolsApi && typeof utoolsApi.copyText === 'function') {
-      utoolsApi.copyText(content);
-      return true;
-    }
-    return false;
+    return callHost(utoolsApi, 'copyText', false, content) !== false;
   }
 
   function openExternal(url) {
@@ -1058,8 +1033,7 @@ function createBridge(deps = {}) {
         message: checked.message,
       };
     }
-    if (utoolsApi && typeof utoolsApi.shellOpenExternal === 'function') {
-      utoolsApi.shellOpenExternal(checked.value);
+    if (callHost(utoolsApi, 'shellOpenExternal', false, checked.value) !== false) {
       return {
         ok: true,
         url: checked.value,

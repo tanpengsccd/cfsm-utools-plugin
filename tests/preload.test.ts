@@ -77,6 +77,27 @@ describe('public/preload.js CommonJS bridge', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  it('persists settings under userData on older hosts without a plugin path', () => {
+    const getPath = vi.fn(() => tmpDir);
+    const bridge = preload.createBridge({ utoolsApi: { getPath } });
+    const dir = path.join(tmpDir, '.cfsm-utools-plugin');
+    expect(bridge.getPlatform().localDataPath).toBe(dir);
+    expect(getPath).toHaveBeenCalledWith('userData');
+    expect(bridge.saveConfig({ theme: 'dark' }).ok).toBe(true);
+    expect(fs.existsSync(path.join(dir, 'config.json'))).toBe(true);
+    expect(bridge.loadConfig().theme).toBe('dark');
+    expect(bridge.copyText('test')).toBe(false);
+    expect(bridge.openExternal('https://example.com').ok).toBe(false);
+    const unavailable = () => { throw new Error('unsupported'); };
+    const legacy = preload.createBridge({
+      utoolsApi: { getPluginLocalDataPath: unavailable, getPath, isDarkColors: unavailable },
+    });
+    expect(legacy.getPlatform().isDarkColors).toBe(false);
+    expect(legacy.loadConfig().theme).toBe('dark');
+    expect(preload.createBridge({ utoolsApi: {} }).getPlatform().localDataPath)
+      .toBe(path.join(os.homedir(), '.cfsm-utools-plugin'));
+  });
+
   it('mounts only frozen window.cfsmBridge when evaluated in Electron-like window context', () => {
     const mockUtools = {
       isMacOS: () => true,

@@ -514,17 +514,18 @@ export function buildMainPushResults(
   rawPayload: unknown,
   maxItems = 6,
   includeHidden = false,
+  configured = true,
 ): CfsmMainPushItem[] {
   const limit = Math.max(1, Math.min(20, Math.trunc(maxItems) || 6));
   const payloadStr = typeof rawPayload === 'string' ? rawPayload : '';
   const query = extractQueryFromEnterPayload('regex', payloadStr);
 
-  if (serversOrIndex.length === 0) {
+  if (!configured || serversOrIndex.length === 0) {
     return [
       {
         icon: 'logo.png',
-        text: 'CF-Server-Monitor 尚未同步节点快照 — 回车进入配置或刷新',
-        title: '打开插件配置 CFSM 面板地址与只读 API Token',
+        text: configured ? '暂无节点缓存 · 回车检查设置' : '未配置 CFSM · 回车进入首次设置',
+        title: configured ? '确认连接后保存设置，同步节点快照' : '配置面板地址与只读 API Token 后即可搜索 VPS',
         action: 'open-settings',
       },
     ];

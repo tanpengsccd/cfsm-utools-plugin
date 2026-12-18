@@ -643,3 +643,27 @@ mark {
     display: none;
   }
 }
+.welcome {
+  max-width: 94%;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 24px 32px;
+}
+.welcome ol {
+  text-align: left;
+  padding-left: 20px;
+  margin: 14px 0 20px;
+}
+.welcome li::marker {
+  color: var(--accent);
+  font-weight: 600;
+}
+.welcome pre {
+  max-height: 40vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: left;
+  user-select: text;
+}

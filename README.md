@@ -10,9 +10,13 @@
 ## 快速开始
 
 1. 在 CFSM 后台签发 `scope: 'read'` 的 `cfsm_*` 只读 API Token。
-2. 在项目目录运行 `npm ci` 和 `npm run build`，在 uTools 开发者工具中加载 `dist/plugin.json`。使用开发地址调试时同时运行 `npm run dev`。
+2. 在项目目录运行 `npm ci` 和 `npm run build`，在 uTools 开发者工具中加载 `dist/plugin.json`。即使显示 `[dev]`，此清单也直接加载本地 `index.html`，无需启动服务器。更新后重新构建并重新加载清单。
 3. 输入 `VPS设置`，填写面板地址（例如 `https://panel.example.com`）和只读 Token，测试连接后保存。
 4. 输入 `VPS` 查看节点。配置和快照仅保存在本机插件数据目录，不写入 uTools 云同步数据库。文件为明文，支持 POSIX 权限的系统使用 `0600`。
+
+## 热重载调试
+
+仅在开发时运行 `npm run dev` 并保持进程运行，在开发者工具中选择仓库根目录的 `plugin.dev.json`。它使用 `http://127.0.0.1:5173` 和 `public/` 下的预加载脚本及图标。若工具限定文件名为 `plugin.json`，可将该清单临时复制为根目录的 `plugin.json` 再导入。停止调试后切回 `dist/plugin.json`。
 
 ## 快捷键
 

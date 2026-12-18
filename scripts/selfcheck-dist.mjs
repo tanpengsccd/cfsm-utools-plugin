@@ -118,6 +118,11 @@ if (!fs.existsSync(pluginJsonPath)) {
     if (!pluginJson || typeof pluginJson !== 'object' || Array.isArray(pluginJson)) {
       fail('dist/plugin.json 必须是 JSON 对象');
     } else {
+      if ('development' in pluginJson) {
+        fail('发行清单禁止 development 字段，包括指向 localhost/127.0.0.1 的 development.main');
+      } else {
+        pass('发行清单无 development.main，离线加载本地入口');
+      }
       for (const key of Object.keys(pluginJson)) {
         if (!ALLOWED_PLUGIN_KEYS.has(key)) {
           fail(`dist/plugin.json 包含非官方定义根字段：${key}`);
@@ -291,7 +296,10 @@ for (const file of distFiles) {
 const indexHtmlPath = path.join(DIST_DIR, pluginJson?.main || 'index.html');
 if (fs.existsSync(indexHtmlPath)) {
   const html = fs.readFileSync(indexHtmlPath, 'utf8');
-  if (/<script[^>]+src\s*=\s*['"]https?:\/\//i.test(html)) {
+  if (/<(?:script|link)\b[^>]*(?:\bcrossorigin\b|(?:type|rel)\s*=\s*['"]?module(?:preload)?\b)/i.test(html)) {
+    fail('file:// 入口禁止 module、modulepreload 和 crossorigin');
+  }
+  if (/<script[^>]+src\s*=\s*['"](?:https?:)?\/\//i.test(html)) {
     fail('dist/index.html 加载了外部远程 JS 脚本');
   } else {
     pass('dist/index.html 无外部远程脚本加载');

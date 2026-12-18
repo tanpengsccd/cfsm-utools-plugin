@@ -1,3 +1,4 @@
+import { ErrorBoundary } from '../src/ErrorBoundary';
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -281,4 +282,47 @@ it('localizes DDNS, billing, overage actions and timestamps in details', () => {
     expect(within(drawer).getByText(label).nextElementSibling).toHaveTextContent(
       /^\d{4}\/\d{1,2}\/\d{1,2} \d{2}:\d{2}:\d{2}$/,
     );
+});
+
+it.each(['baseUrl', 'apiToken'])('guides first entry without %s and opens settings on pick', (field) => {
+  const { bridge, api, enter } = host();
+  vi.spyOn(bridge, 'loadConfig').mockReturnValue({ ...bridge.loadConfig(), [field]: '' });
+  const fetch = vi.spyOn(bridge, 'fetchSnapshot');
+  Object.assign(api, { isDarkColors: true, removeSubInput: false });
+  render(<App />);
+  enter('CFSM');
+  expect(screen.getByRole('heading', { name: /首次接入/ })).toBeVisible();
+  expect(screen.getAllByRole('listitem')).toHaveLength(3);
+  click('打开设置');
+  expect(screen.getByLabelText('CFSM 面板地址')).toBeVisible();
+  click('取消');
+  const [push, pick] = api.onMainPush.mock.calls[0];
+  const [option] = push({ payload: 'sm 日本' });
+  expect(option.text).toContain('未配置 CFSM');
+  expect(pick({ option: { text: option.text } })).toBe(true);
+  enter('sm 日本');
+  expect(screen.getByLabelText('只读 API Token')).toBeVisible();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('opens settings synchronously from a missing snapshot', () => {
+  const { bridge, api, enter } = host();
+  vi.spyOn(bridge, 'loadSnapshot').mockReturnValue(null);
+  render(<App />);
+  const [push, pick] = api.onMainPush.mock.calls[0];
+  const [option] = push({ payload: 'vps hk' });
+  expect(option.text).toContain('暂无节点缓存');
+  expect(pick({ option })).toBe(true);
+  enter('vps hk');
+  expect(screen.getByRole('dialog')).toHaveAccessibleName('插件设置');
+});
+
+it('shows a copyable error when startup fails', () => {
+  const { bridge } = host();
+  vi.spyOn(bridge, 'loadConfig').mockImplementation(() => { throw new Error('startup failure'); });
+  const copy = vi.spyOn(bridge, 'copyText').mockReturnValue(true);
+  render(<ErrorBoundary><App /></ErrorBoundary>, { onCaughtError: () => {} });
+  expect(screen.getByRole('alert')).toHaveTextContent('CFSM 界面加载失败');
+  click('复制错误信息');
+  expect(copy).toHaveBeenCalledWith(expect.stringContaining('startup failure'));
 });

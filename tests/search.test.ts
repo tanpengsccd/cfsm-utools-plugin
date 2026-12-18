@@ -70,6 +70,11 @@ describe('src/lib/search', () => {
   it('builds concise high-density onMainPush results with serverId in option', () => {
     const emptyPush = buildMainPushResults([], 'VPS hk');
     expect(emptyPush).toHaveLength(1);
+    expect(emptyPush[0].text).toContain('暂无节点缓存');
+    const setup = buildMainPushResults(index, 'sm 日本', 6, false, false);
+    expect(setup).toEqual([expect.objectContaining({
+      text: expect.stringContaining('未配置 CFSM'), action: 'open-settings',
+    })]);
     expect(emptyPush[0]?.action).toBe('open-settings');
 
     const hkPush = buildMainPushResults(index, 'VPS xg', 6);
