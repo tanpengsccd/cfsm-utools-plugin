@@ -1,0 +1,41 @@
+{
+  "main": "index.html",
+  "logo": "logo.png",
+  "preload": "preload.js",
+  "development": {
+    "main": "http://127.0.0.1:5173"
+  },
+  "pluginSetting": {
+    "single": true,
+    "height": 580
+  },
+  "features": [
+    {
+      "code": "cfsm-search",
+      "description": "搜索并查看 CF-Server-Monitor VPS 卡片与状态",
+      "mainPush": true,
+      "cmds": [
+        "VPS",
+        "SM",
+        "CFSM",
+        "服务器监控",
+        {
+          "type": "regex",
+          "label": "搜索 CFSM VPS",
+          "match": "/^(?:vps|sm|cfsm)\\s+.+/i",
+          "minLength": 4,
+          "maxLength": 120
+        }
+      ]
+    },
+    {
+      "code": "cfsm-settings",
+      "description": "配置 CF-Server-Monitor 面板地址与只读 API Token",
+      "cmds": [
+        "VPS设置",
+        "SM设置",
+        "CFSM设置"
+      ]
+    }
+  ]
+}

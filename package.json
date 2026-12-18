@@ -1,0 +1,37 @@
+{
+  "name": "cfsm-utools-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "CF-Server-Monitor uTools 插件：毫秒级搜索并查看 VPS 卡片、状态指标与 DDNS",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "preview": "vite preview",
+    "selfcheck": "node scripts/selfcheck-dist.mjs"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "pinyin-pro": "^3.26.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.11",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.3.0",
+    "@types/node": "^22.15.30",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.6",
+    "@vitejs/plugin-react": "^4.5.2",
+    "jsdom": "^26.1.0",
+    "tailwindcss": "^4.1.11",
+    "typescript": "^5.8.3",
+    "utools-api-types": "^7.0.0",
+    "vite": "^6.3.5",
+    "vitest": "^3.2.4"
+  }
+}
