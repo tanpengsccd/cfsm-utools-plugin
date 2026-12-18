@@ -33,6 +33,7 @@ const ALLOWED_PLUGIN_KEYS = new Set([
 
 const ALLOWED_FEATURE_KEYS = new Set([
   'code',
+  'explain',
   'description',
   'icon',
   'platform',
@@ -41,8 +42,23 @@ const ALLOWED_FEATURE_KEYS = new Set([
   'cmds',
 ]);
 
+const EXPECTED_FEATURE_CODES = ['cfsm-search', 'cfsm-quick-search', 'cfsm-settings'];
+
+const ALLOWED_PRELOAD_NODE16_BUILTINS = new Set([
+  'fs',
+  'path',
+  'os',
+  'http',
+  'https',
+  'net',
+  'tls',
+  'zlib',
+  'url',
+  'child_process',
+]);
+
 const ALLOWED_NODE_BUILTINS = new Set(
-  builtinModules.flatMap((mod) => (mod.startsWith('node:') ? [mod] : [mod, `node:${mod}`])),
+  builtinModules.filter((mod) => !mod.startsWith('node:') && ALLOWED_PRELOAD_NODE16_BUILTINS.has(mod)),
 );
 
 const FORBIDDEN_DIRS = new Set([
@@ -149,10 +165,11 @@ if (!fs.existsSync(pluginJsonPath)) {
         fail(`plugin.json 指定的 preload 文件不存在：dist/${pluginJson.preload}`);
       }
 
-      if (!Array.isArray(pluginJson.features) || pluginJson.features.length === 0) {
-        fail('plugin.json 必须至少包含 1 个 feature');
+      if (!Array.isArray(pluginJson.features) || pluginJson.features.length !== EXPECTED_FEATURE_CODES.length) {
+        fail(`plugin.json 必须包含 ${EXPECTED_FEATURE_CODES.length} 个拆分 feature（当前 ${Array.isArray(pluginJson.features) ? pluginJson.features.length : 0} 个）`);
       } else {
         const seenCodes = new Set();
+        let mainPushFeatureCount = 0;
         for (const feat of pluginJson.features) {
           for (const fk of Object.keys(feat || {})) {
             if (!ALLOWED_FEATURE_KEYS.has(fk)) {
@@ -167,12 +184,26 @@ if (!fs.existsSync(pluginJsonPath)) {
             seenCodes.add(feat.code);
           }
 
+          if (typeof feat?.explain !== 'string' || !feat.explain.trim()) {
+            fail(`feature "${feat?.code}" 缺少 uTools 7.x 规范的 explain 字段`);
+          }
+          if (typeof feat?.description !== 'string' || !feat.description.trim()) {
+            fail(`feature "${feat?.code}" 缺少 uTools 8.x 规范的 description 字段`);
+          }
+
           if (!Array.isArray(feat?.cmds) || feat.cmds.length === 0) {
             fail(`feature "${feat?.code}" 缺少 cmds`);
           } else {
             const stringCmds = feat.cmds.filter((c) => typeof c === 'string');
             if (stringCmds.length > 5) {
               fail(`feature "${feat.code}" 功能指令超过 5 个上限（当前 ${stringCmds.length}）`);
+            }
+            const allRegexCmds = feat.cmds.every((c) => typeof c === 'object' && c !== null && c.type === 'regex');
+            if (feat.mainPush === true) {
+              mainPushFeatureCount += 1;
+              if (!allRegexCmds) {
+                fail(`feature "${feat.code}" 开启 mainPush 时 cmds 只能包含 regex 指令，禁止混用普通关键词`);
+              }
             }
             for (const cmd of feat.cmds) {
               if (typeof cmd === 'object' && cmd !== null && cmd.type === 'regex') {
@@ -185,7 +216,15 @@ if (!fs.existsSync(pluginJsonPath)) {
             }
           }
         }
-        pass(`plugin.json 结构与 ${pluginJson.features.length} 个 feature 校验通过`);
+        for (const expectedCode of EXPECTED_FEATURE_CODES) {
+          if (!seenCodes.has(expectedCode)) {
+            fail(`plugin.json 缺少必需 feature：${expectedCode}`);
+          }
+        }
+        if (mainPushFeatureCount !== 1) {
+          fail(`plugin.json 应且仅应有 1 个 regex mainPush feature（当前 ${mainPushFeatureCount} 个）`);
+        }
+        pass(`plugin.json 结构与 ${pluginJson.features.length} 个 feature（含 explain/description 与独立 mainPush）校验通过`);
       }
     }
   } catch (err) {
@@ -236,15 +275,15 @@ if (fs.existsSync(preloadPath)) {
     pass(`preload.js 为明文可读源码（${lines.length} 行，最长行 ${maxLineLen} 字符）`);
   }
 
-  // 检查 require(...) 仅允许 Node.js 内置模块
+  // 检查 require(...) 仅允许无 node: 前缀的 Node 16 内置模块（含 net/tls）
   const requireMatches = [...preloadCode.matchAll(/\brequire\s*\(\s*['"`]([^'"`]+)['"`]\s*\)/g)];
   const invalidRequires = requireMatches
     .map((m) => m[1])
     .filter((mod) => !ALLOWED_NODE_BUILTINS.has(mod));
   if (invalidRequires.length > 0) {
-    fail(`preload.js 引用了非 Node.js 内置模块：${invalidRequires.join(', ')}`);
+    fail(`preload.js 引用了不允许的模块（仅限无 node: 前缀的 Node 16 内置模块）：${invalidRequires.join(', ')}`);
   } else {
-    pass(`preload.js 仅依赖 Node.js 内置模块（共 ${requireMatches.length} 处）`);
+    pass(`preload.js 仅依赖 Node 16 内置模块（共 ${requireMatches.length} 处，含 net/tls）`);
   }
 
   // 检查动态 require
@@ -253,7 +292,7 @@ if (fs.existsSync(preloadPath)) {
   }
 
   // 检查挂载在 window 上的命名空间（仅允许桥接对象、一次性主框选择及初始化失败信息）
-  const windowAssigns = [...preloadCode.matchAll(/\bwindow\.([A-Za-z0-9_$]+)\s*=/g)].map((m) => m[1]);
+  const windowAssigns = [...preloadCode.matchAll(/\bwindow\.([A-Za-z0-9_$]+)\s*=(?!=)/g)].map((m) => m[1]);
   const forbiddenWindowAssigns = windowAssigns.filter((prop) => prop !== 'cfsmBridge' && prop !== '__cfsmPreloadError' && prop !== '__cfsmPendingMainPushSelection');
   if (forbiddenWindowAssigns.length > 0) {
     fail(`preload.js 在 window 上挂载了未授权属性：${forbiddenWindowAssigns.join(', ')}`);
@@ -271,6 +310,8 @@ if (fs.existsSync(preloadPath)) {
     { re: /\butools\s*\.\s*db(?:Storage)?\b/, desc: 'utools.db / utools.dbStorage 滥用' },
     { re: /\bshell\s*:\s*true\b/, desc: 'child_process shell: true' },
     { re: /\bchildProcess\s*\.\s*exec(?:Sync)?\s*\(/, desc: 'childProcess.exec/execSync' },
+    { re: /\bAbortSignal\s*\.\s*timeout\s*\(/, desc: 'Node 18+ AbortSignal.timeout' },
+    { re: /\.(?:findLast|toSorted)\s*\(/, desc: 'Node 18+ Array.prototype.findLast/toSorted' },
   ];
   let forbiddenPreloadHit = false;
   for (const item of forbiddenPreloadPatterns) {

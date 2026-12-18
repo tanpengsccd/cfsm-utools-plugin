@@ -263,7 +263,7 @@ function Dashboard() {
     show(true);
     setDark(dark());
     configure(code === 'cfsm-settings' || (ready(config) && item?.action === 'open-settings'));
-    if (code !== 'cfsm-search' || !ready(config) || item?.action === 'open-settings') {
+    if ((code !== 'cfsm-search' && code !== 'cfsm-quick-search') || !ready(config) || item?.action === 'open-settings') {
       hostCall(u?.removeSubInput);
       return;
     }
@@ -307,6 +307,7 @@ function Dashboard() {
   useLayoutEffect(() => {
     if (!u || registered.current) return;
     registered.current = true;
+    bridge.ensureMainPush?.();
     // 冷启动时，选择和进入事件可能都早于 React 挂载。
     let early = bridge.consumePendingSelection?.();
     if (early) latest.current('cfsm-search', 'regex', early.query, early);

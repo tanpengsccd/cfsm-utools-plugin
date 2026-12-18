@@ -11,15 +11,28 @@ export type BridgeErrorCode =
   | 'CONFIG_MISSING'
   | 'INVALID_URL'
   | 'INVALID_CONFIG'
+  | 'INVALID_PROXY'
   | 'AUTH_FAILED'
   | 'WAF_BLOCKED'
   | 'RATE_LIMITED'
   | 'HTTP_ERROR'
   | 'NETWORK_ERROR'
   | 'TIMEOUT'
+  | 'CANCELLED'
   | 'STORAGE_ERROR'
   | 'INVALID_SSH_TARGET'
   | 'UNAVAILABLE';
+
+export type ProxyMode = 'system' | 'direct' | 'custom';
+export type SystemProxySource = 'env' | 'macos-scutil' | 'windows-reg' | 'none';
+
+export interface SystemProxyInfo {
+  detected: boolean;
+  proxyUrl: string;
+  protocol: string;
+  source: SystemProxySource;
+  summary: string;
+}
 
 export type DefaultActionKey =
   | 'details'
@@ -187,6 +200,9 @@ export interface PluginConfig {
   refreshCooldownSec: number;
   ddnsRefreshIntervalSec: number;
   requestTimeoutMs: number;
+  requestTimeoutSec: number;
+  proxyMode: ProxyMode;
+  proxyUrl: string;
   theme: 'system' | 'light' | 'dark';
   autoHideAfterAction: boolean;
   defaultAction: DefaultActionKey;
@@ -225,6 +241,7 @@ export interface FetchSnapshotResult {
   errorCode?: BridgeErrorCode;
   httpStatus?: number;
   message?: string;
+  routeLabel?: string;
   warnings: string[];
 }
 
@@ -233,6 +250,9 @@ export interface TestConnectionCandidate {
   apiToken: string;
   customUserAgent?: string;
   requestTimeoutMs?: number;
+  requestTimeoutSec?: number;
+  proxyMode?: ProxyMode;
+  proxyUrl?: string;
 }
 
 export interface TestConnectionResult {
@@ -243,6 +263,7 @@ export interface TestConnectionResult {
   errorCode: BridgeErrorCode | null;
   httpStatus?: number;
   message: string;
+  routeLabel?: string;
 }
 
 export type SaveConfigResult =

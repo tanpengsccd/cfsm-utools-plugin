@@ -8,8 +8,10 @@ import type {
   OpenSshResult,
   PlatformInfo,
   PluginConfig,
+  ProxyMode,
   SaveConfigResult,
   SshTarget,
+  SystemProxyInfo,
   TestConnectionCandidate,
   TestConnectionResult,
 } from '../types/cfsm';
@@ -18,6 +20,9 @@ import { formatSshCommand } from './format';
 const MOCK_STORAGE_CONFIG_KEY = 'cfsm_utools_mock_config_v1';
 const MOCK_STORAGE_SNAPSHOT_KEY = 'cfsm_utools_mock_snapshot_v1';
 
+const ALLOWED_MOCK_PROXY_MODES = new Set<ProxyMode>(['system', 'direct', 'custom']);
+const ALLOWED_MOCK_PROXY_PROTOCOLS = new Set(['http:', 'https:', 'socks5:', 'socks5h:']);
+
 const DEFAULT_MOCK_CONFIG: PluginConfig = {
   baseUrl: 'https://panel.example.com',
   apiToken: 'cfsm_demo_readonly_token_placeholder',
@@ -25,6 +30,9 @@ const DEFAULT_MOCK_CONFIG: PluginConfig = {
   refreshCooldownSec: 30,
   ddnsRefreshIntervalSec: 600,
   requestTimeoutMs: 8000,
+  requestTimeoutSec: 8,
+  proxyMode: 'system',
+  proxyUrl: '',
   theme: 'system',
   autoHideAfterAction: false,
   defaultAction: 'copy-ip',
@@ -32,6 +40,60 @@ const DEFAULT_MOCK_CONFIG: PluginConfig = {
   preferredIpVersion: 'v4',
   compactCards: false,
 };
+
+function validateMockProxyUrl(raw: string): { ok: true; value: string; sanitized: string } | { ok: false; message: string } {
+  if (/[\u0000-\u001f\u007f]/.test(raw)) {
+    return { ok: false, message: '代理地址包含非法控制字符' };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: true, value: '', sanitized: '' };
+  }
+  if (trimmed.length > 512) {
+    return { ok: false, message: '代理地址长度不能超过 512 个字符' };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (!ALLOWED_MOCK_PROXY_PROTOCOLS.has(parsed.protocol)) {
+      return { ok: false, message: '代理地址仅支持 http://、https://、socks5:// 或 socks5h:// 协议' };
+    }
+    if (!parsed.hostname || parsed.search || parsed.hash || (parsed.pathname && parsed.pathname !== '/')) {
+      return { ok: false, message: '代理地址格式无效' };
+    }
+    const defaultPort = parsed.protocol === 'https:' ? 443 : parsed.protocol === 'http:' ? 80 : 1080;
+    const port = parsed.port ? Number(parsed.port) : defaultPort;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return { ok: false, message: '代理端口必须是 1..65535 的整数' };
+    }
+    return { ok: true, value: trimmed, sanitized: `${parsed.protocol}//${parsed.hostname}:${port}` };
+  } catch {
+    return { ok: false, message: '代理地址格式无效' };
+  }
+}
+
+function normalizeMockConfig(raw: Partial<PluginConfig> | null | undefined): PluginConfig {
+  const merged = { ...DEFAULT_MOCK_CONFIG, ...(raw || {}) };
+  const timeoutSecRaw =
+    raw?.requestTimeoutSec !== undefined
+      ? Number(raw.requestTimeoutSec)
+      : raw?.requestTimeoutMs !== undefined
+        ? Number(raw.requestTimeoutMs) / 1000
+        : DEFAULT_MOCK_CONFIG.requestTimeoutSec;
+  const requestTimeoutSec = Number.isFinite(timeoutSecRaw)
+    ? Math.max(3, Math.min(30, Math.round(timeoutSecRaw)))
+    : DEFAULT_MOCK_CONFIG.requestTimeoutSec;
+  const checkedProxy = validateMockProxyUrl(String(merged.proxyUrl ?? ''));
+  const proxyUrl = checkedProxy.ok ? checkedProxy.value : '';
+  let proxyMode: ProxyMode = ALLOWED_MOCK_PROXY_MODES.has(merged.proxyMode) ? merged.proxyMode : 'system';
+  if (proxyMode === 'custom' && !proxyUrl) proxyMode = 'system';
+  return {
+    ...merged,
+    requestTimeoutSec,
+    requestTimeoutMs: requestTimeoutSec * 1000,
+    proxyMode,
+    proxyUrl,
+  };
+}
 
 function daysFromNowDate(days: number, nowMs: number): string {
   const date = new Date(nowMs + days * 86_400_000);
@@ -803,14 +865,18 @@ function writeLocalStorageJson(key: string, value: unknown): void {
 }
 
 export function createMockBridge(): CfsmBridge {
-  let memoryConfig: PluginConfig = {
-    ...DEFAULT_MOCK_CONFIG,
-    ...(readLocalStorageJson<Partial<PluginConfig>>(MOCK_STORAGE_CONFIG_KEY) || {}),
-  };
+  let memoryConfig: PluginConfig = normalizeMockConfig(
+    readLocalStorageJson<Partial<PluginConfig>>(MOCK_STORAGE_CONFIG_KEY),
+  );
   let memorySnapshot: CachedSnapshot | null =
     readLocalStorageJson<CachedSnapshot>(MOCK_STORAGE_SNAPSHOT_KEY) || buildMockSnapshot();
+  let activeMockTestCancel: (() => void) | null = null;
 
   return {
+    ensureMainPush(): boolean {
+      return false;
+    },
+
     getPlatform(): PlatformInfo {
       const dark = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
         ? window.matchMedia('(prefers-color-scheme: dark)').matches
@@ -822,6 +888,16 @@ export function createMockBridge(): CfsmBridge {
         isDarkColors: dark,
         isDev: true,
         localDataPath: 'mock://local-data',
+      };
+    },
+
+    async getSystemProxyInfo(): Promise<SystemProxyInfo> {
+      return {
+        detected: false,
+        proxyUrl: '',
+        protocol: '',
+        source: 'none',
+        summary: '演示环境未探测系统代理，将直接连接',
       };
     },
 
@@ -851,10 +927,36 @@ export function createMockBridge(): CfsmBridge {
         }
       }
 
+      const nextProxyMode = partial.proxyMode !== undefined ? partial.proxyMode : memoryConfig.proxyMode;
+      if (!ALLOWED_MOCK_PROXY_MODES.has(nextProxyMode)) {
+        return { ok: false, errorCode: 'INVALID_CONFIG', message: '代理模式仅支持 system、direct 或 custom' };
+      }
+
+      const checkedProxy = validateMockProxyUrl(
+        partial.proxyUrl !== undefined ? String(partial.proxyUrl) : memoryConfig.proxyUrl,
+      );
+      if (!checkedProxy.ok) {
+        return { ok: false, errorCode: 'INVALID_PROXY', message: checkedProxy.message };
+      }
+      if (nextProxyMode === 'custom' && !checkedProxy.value) {
+        return { ok: false, errorCode: 'INVALID_PROXY', message: '自定义代理模式下必须填写代理地址' };
+      }
+
+      let nextTimeoutSec = memoryConfig.requestTimeoutSec;
+      if (partial.requestTimeoutSec !== undefined) {
+        nextTimeoutSec = Math.max(3, Math.min(30, Math.round(Number(partial.requestTimeoutSec) || memoryConfig.requestTimeoutSec)));
+      } else if (partial.requestTimeoutMs !== undefined) {
+        nextTimeoutSec = Math.max(3, Math.min(30, Math.round((Number(partial.requestTimeoutMs) || memoryConfig.requestTimeoutMs) / 1000)));
+      }
+
       memoryConfig = {
         ...memoryConfig,
         ...partial,
         baseUrl: nextBaseUrl,
+        proxyMode: nextProxyMode,
+        proxyUrl: checkedProxy.value,
+        requestTimeoutSec: nextTimeoutSec,
+        requestTimeoutMs: nextTimeoutSec * 1000,
         refreshCooldownSec: Math.max(30, Math.min(3600, Math.round(partial.refreshCooldownSec ?? memoryConfig.refreshCooldownSec))),
         ddnsRefreshIntervalSec: Math.max(60, Math.min(86400, Math.round(partial.ddnsRefreshIntervalSec ?? memoryConfig.ddnsRefreshIntervalSec))),
       };
@@ -900,16 +1002,33 @@ export function createMockBridge(): CfsmBridge {
       memorySnapshot = fresh;
       writeLocalStorageJson(MOCK_STORAGE_SNAPSHOT_KEY, fresh);
 
+      const routeLabel = memoryConfig.proxyMode === 'custom' && memoryConfig.proxyUrl
+        ? `自定义代理 ${(validateMockProxyUrl(memoryConfig.proxyUrl) as { ok: true; sanitized: string }).sanitized || memoryConfig.proxyUrl}`
+        : '直连';
+
       return {
         ok: true,
         notModified: false,
         snapshot: { ...fresh },
         latencyMs: Math.max(8, Date.now() - startedAt),
+        routeLabel,
         warnings: [],
       };
     },
 
+    cancelTestConnection(): boolean {
+      if (!activeMockTestCancel) return false;
+      const fn = activeMockTestCancel;
+      activeMockTestCancel = null;
+      fn();
+      return true;
+    },
+
     async testConnection(candidate: TestConnectionCandidate): Promise<TestConnectionResult> {
+      if (activeMockTestCancel) {
+        activeMockTestCancel();
+        activeMockTestCancel = null;
+      }
       if (!candidate.baseUrl.trim() || !candidate.apiToken.trim()) {
         return {
           ok: false,
@@ -943,6 +1062,24 @@ export function createMockBridge(): CfsmBridge {
         };
       }
 
+      const mode = candidate.proxyMode ?? memoryConfig.proxyMode;
+      const rawProxy = candidate.proxyUrl ?? memoryConfig.proxyUrl;
+      let routeLabel = '直连';
+      if (mode === 'custom') {
+        const checked = validateMockProxyUrl(rawProxy);
+        if (!checked.ok || !checked.value) {
+          return {
+            ok: false,
+            latencyMs: 5,
+            serverCount: 0,
+            onlineCount: 0,
+            errorCode: 'INVALID_PROXY',
+            message: checked.ok ? '自定义代理模式下必须填写代理地址' : checked.message,
+          };
+        }
+        routeLabel = `自定义代理 ${checked.sanitized}`;
+      }
+
       const snap = buildMockSnapshot();
       const onlineCount = snap.rawServers.filter((s) => Boolean(s.is_online)).length;
       return {
@@ -951,6 +1088,7 @@ export function createMockBridge(): CfsmBridge {
         serverCount: snap.rawServers.length,
         onlineCount,
         errorCode: null,
+        routeLabel,
         message: `Mock 连接成功，共发现 ${snap.rawServers.length} 台服务器（在线 ${onlineCount} 台）`,
       };
     },

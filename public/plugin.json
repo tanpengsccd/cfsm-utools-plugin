@@ -9,13 +9,21 @@
   "features": [
     {
       "code": "cfsm-search",
+      "explain": "搜索并查看 CF-Server-Monitor VPS 卡片与状态",
       "description": "搜索并查看 CF-Server-Monitor VPS 卡片与状态",
-      "mainPush": true,
       "cmds": [
         "VPS",
         "SM",
         "CFSM",
-        "服务器监控",
+        "服务器监控"
+      ]
+    },
+    {
+      "code": "cfsm-quick-search",
+      "explain": "在 uTools 主框实时检索 CF-Server-Monitor VPS 节点",
+      "description": "在 uTools 主框实时检索 CF-Server-Monitor VPS 节点",
+      "mainPush": true,
+      "cmds": [
         {
           "type": "regex",
           "label": "搜索 CFSM VPS",
@@ -27,7 +35,8 @@
     },
     {
       "code": "cfsm-settings",
-      "description": "配置 CF-Server-Monitor 面板地址与只读 API Token",
+      "explain": "配置 CF-Server-Monitor 面板地址、代理与只读 API Token",
+      "description": "配置 CF-Server-Monitor 面板地址、代理与只读 API Token",
       "cmds": [
         "VPS设置",
         "SM设置",

@@ -75,6 +75,24 @@ it('builds read-only token links under the normalized panel path', () => {
       protocol + '://example.com/panel/admin?tab=api_tokens&action=create_token&scope=read&name=uTools%20CFSM',
     );
   }
-  for (const invalid of ['', 'ftp://example.com', 'https:abc', 'https://', 'https://user@example.com', 'https://example.com?q=1'])
+  expect(buildTokenApplyUrl('https://panel.example.com/admin/')).toBe(
+    'https://panel.example.com/admin?tab=api_tokens&action=create_token&scope=read&name=uTools%20CFSM',
+  );
+  expect(buildTokenApplyUrl('https://panel.example.com/admin')).toBe(
+    'https://panel.example.com/admin?tab=api_tokens&action=create_token&scope=read&name=uTools%20CFSM',
+  );
+  expect(buildTokenApplyUrl('https://panel.example.com/admin/tokens?tab=api_tokens#top')).toBe(
+    'https://panel.example.com/admin?tab=api_tokens&action=create_token&scope=read&name=uTools%20CFSM',
+  );
+  expect(buildTokenApplyUrl('https://panel.example.com/sub/admin/settings?foo=1#bar')).toBe(
+    'https://panel.example.com/sub/admin?tab=api_tokens&action=create_token&scope=read&name=uTools%20CFSM',
+  );
+  expect(buildTokenApplyUrl('https://panel.example.com/?q=1#section')).toBe(
+    'https://panel.example.com/admin?tab=api_tokens&action=create_token&scope=read&name=uTools%20CFSM',
+  );
+  expect(buildTokenApplyUrl('https://panel.example.com/myadmin')).toBe(
+    'https://panel.example.com/myadmin/admin?tab=api_tokens&action=create_token&scope=read&name=uTools%20CFSM',
+  );
+  for (const invalid of ['', 'ftp://example.com', 'https:abc', 'https://', 'https://user@example.com', 'https://panel.example.com\\bad'])
     expect(buildTokenApplyUrl(invalid)).toBe('');
 });

@@ -291,12 +291,15 @@ export function resolveProviderPanelUrl(
 
 export function buildTokenApplyUrl(baseUrl: string): string {
   const value = baseUrl.trim();
-  if (!/^https?:\/\/[^/\s]/i.test(value) || /[?#\\\u0000-\u001f]/.test(value) || value.length > 512) return '';
+  if (!/^https?:\/\/[^/\s]/i.test(value) || /[\\\u0000-\u001f]/.test(value) || value.length > 512) return '';
   try {
     const url = new URL(value);
-    if (url.username || url.password) return '';
-    const base = url.origin + url.pathname.replace(/\/+$/, '');
-    return base + '/admin?tab=api_tokens&action=create_token&scope=read&name=uTools%20CFSM';
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+    if (url.username || url.password || !url.hostname) return '';
+    const cleanPath = url.pathname
+      .replace(/\/+$/, '')
+      .replace(/\/admin(?:\/.*)?$/i, '');
+    return `${url.origin}${cleanPath}/admin?tab=api_tokens&action=create_token&scope=read&name=uTools%20CFSM`;
   } catch {
     return '';
   }
