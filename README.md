@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="public/logo.png" width="76" height="76" alt="CFSM × uTools 插件 Logo" />
+<img src="public/logo.png" width="76" height="76" alt="CFSMX / CFSM × uTools 插件 Logo" />
 
-# CFSM × uTools 插件
+# CFSMX / CFSM × uTools 插件
 
 <p>
   <img src="https://img.shields.io/badge/Version-v0.2.0-087566?style=flat-square" alt="v0.2.0" />
@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/Preload-Zero--Dep-059669?style=flat-square" alt="Zero-Dep Preload" />
 </p>
 
-**呼出 uTools 毫秒级秒搜、编辑与操控你的 [CF-Server-Monitor](https://github.com/tanpengsccd/CF-Server-Monitor) 节点——只读速查 × 全能读写，一套搞定。**
+**呼出 uTools 毫秒级秒搜、编辑与操控你的服务器节点——适配基于 CFSM 扩展的 [CFSMX](https://github.com/tanpengsccd/CF-Server-Monitor)（全功能读写 + 随路权限探测），并向后兼容原版 CFSM 只读/基础功能。**
 
 <br />
 
@@ -25,7 +25,7 @@
 
 ## 30 秒套件上手
 
-1. **打开面板**：部署并打开你的 [CF-Server-Monitor](https://github.com/tanpengsccd/CF-Server-Monitor) 自建监控面板。
+1. **打开面板**：部署并打开你的 **[CFSMX](https://github.com/tanpengsccd/CF-Server-Monitor)**（基于 CFSM 扩展版）或原版 **CFSM** 自建监控面板。
 2. **一键接入**：在 uTools 加载插件，填写面板地址 → 点击 **「申请只读 / 读写 Token ↗」** 自动跳面板预填签发 → 点击 **「测试连接」** 通过后保存（默认自动识别系统代理）。
 3. **随时秒搜**：呼出 uTools 敲 `sm 日本` / `vps` 秒搜卡片，一键 SSH、看三网延迟、4 分区编辑节点与同步 DDNS。
 
@@ -69,15 +69,15 @@
 
 ---
 
-## CFSM 效率生态套件
+## CFSMX 效率生态套件
 
 Web 面板 + AI MCP + 桌面快捷入口三位一体：
 
 | 组件 | 定位 | 仓库 / 入口 |
 | --- | --- | --- |
-| **CF-Server-Monitor** | Cloudflare Workers 零成本自建 VPS 监控面板，内置管理端、DDNS、CMDB 与 **AI MCP** 接口 | [tanpengsccd/CF-Server-Monitor](https://github.com/tanpengsccd/CF-Server-Monitor) |
-| **cfsm-utools-plugin** | 本项目：uTools 桌面毫秒级秒搜与双模管理助手（不占后台、不耗 CF 额度） | [tanpengsccd/cfsm-utools-plugin](https://github.com/tanpengsccd/cfsm-utools-plugin) |
-| **emerald-light** | CFSM 配套清透绿高对比浅色主题，与本插件原生视觉语言一脉相承 | 内置于 CF-Server-Monitor 主题生态 |
+| **CFSMX** | 基于 CFSM 扩展的 Cloudflare Workers 零成本自建 VPS 监控面板，内置全功能读写 API、随路权限探测、DDNS、CMDB 与 **AI MCP** 接口 | [tanpengsccd/CF-Server-Monitor](https://github.com/tanpengsccd/CF-Server-Monitor) |
+| **cfsm-utools-plugin** | 本项目：uTools 桌面毫秒级秒搜与双模管理助手（全功能适配 CFSMX，向后兼容原版 CFSM 只读/基础功能） | [tanpengsccd/cfsm-utools-plugin](https://github.com/tanpengsccd/cfsm-utools-plugin) |
+| **emerald-light** | CFSMX 已验证配套清透绿高对比浅色主题，与本插件视觉语言一脉相承（第三方原版 CFSM 皮肤兼容性见 CFSMX README） | 内置于 CFSMX 主题生态 |
 
 ---
 
