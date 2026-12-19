@@ -590,7 +590,7 @@ function Dashboard() {
                 <Settings2 />
               </button>
             </nav>
-            <nav>
+            <nav className="management">
               <div className="strip groups">
                 {[['', stats.total], ...Object.entries(stats.groups)].map(([g, c]) => (
                   <button

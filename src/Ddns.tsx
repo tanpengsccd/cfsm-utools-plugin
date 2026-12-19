@@ -65,7 +65,7 @@ export function QuickDdnsModal(t: Target) {
             <input disabled={proxied} value={proxied ? '1' : ttl} onChange={(e) => time(e.target.value)} />
           </label>
         </div>
-        {proxied && <span className="warn">小黄云代理要求 TTL 为 1（Auto）</span>}
+        {proxied && <div className="warning">小黄云代理要求 TTL 为 1（Auto）</div>}
         <label>
           Zone ID 覆盖
           <input value={zone_id} onChange={(e) => zone(e.target.value)} />

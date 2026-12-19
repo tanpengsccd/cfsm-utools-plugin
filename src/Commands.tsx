@@ -38,7 +38,7 @@ function Command({ result, tools }: { result: AgentCommandResult; tools: Tools }
       {result.autoDiscoveryEnabled === false && (
         <div className="warning">
           自动发现未启用{' '}
-          <button onClick={() => getBridge().openExternal(buildAdminDeepLink(tools.base, 'security'))}>
+          <button onClick={() => getBridge().openExternal(buildAdminDeepLink(tools.base, 'display'))}>
             去 Web 端开启 ↗
           </button>
         </div>

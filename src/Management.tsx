@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { Eye, ShieldCheck } from 'lucide-react';
+import { Eye, Lock, ShieldCheck } from 'lucide-react';
 import { getBridge } from './lib/mockBridge';
 import { parseClipboardTokenCandidate } from './lib/validators';
 import { buildAdminDeepLink } from './lib/format';
@@ -209,6 +209,7 @@ export function useManagement({
         className={read ? 'locked' : label === '删除' ? 'bad' : label === '+ 新增' ? 'applyToken' : ''}
         onClick={() => (read ? deny(label) : go())}
       >
+        {read && <Lock size={12} aria-hidden="true" />}
         {label}
       </button>
     );

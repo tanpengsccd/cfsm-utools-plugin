@@ -69,10 +69,40 @@ export function WebLinks({ base }: { base: string }) {
     </div>
   );
 }
+const choiceLabels = new Map(
+  Object.entries({
+    month: '月付',
+    quarter: '季付',
+    half_year: '半年付',
+    year: '年付',
+    two_years: '两年付',
+    three_years: '三年付',
+    four_years: '四年付',
+    five_years: '五年付',
+    total: '双向总计',
+    ul: '仅出站',
+    dl: '仅入站',
+    max: '取最大单向',
+    'current-user': '当前用户',
+    'cfsm-user': '专用 cfsm 用户',
+    A: '仅 IPv4 (A)',
+    AAAA: '仅 IPv6 (AAAA)',
+    both: '双栈 (A + AAAA)',
+    none: '仅告警',
+    throttle: '限速',
+    shutdown: '超限关机',
+    0: '自动',
+  }),
+);
+
+export function choiceLabel(value: string | number) {
+  return choiceLabels.get(String(value)) ?? String(value);
+}
+
 export function Choices({ items }: { items: readonly (string | number)[] }) {
   return items.map((i) => (
     <option key={i} value={i}>
-      {i === 0 ? 'Auto' : i}
+      {choiceLabel(i)}
     </option>
   ));
 }
@@ -114,11 +144,13 @@ export function Chips({ items, remove }: { items: string[]; remove?: (v: string)
     <div className="wrap">
       {items.map((v) =>
         remove ? (
-          <button key={v} className="applyToken" onClick={() => remove(v)}>
+          <button key={v} className="chip" onClick={() => remove(v)}>
             {v} ×
           </button>
         ) : (
-          <span key={v}>{v}</span>
+          <span key={v} className="chip">
+            {v}
+          </span>
         ),
       )}
     </div>

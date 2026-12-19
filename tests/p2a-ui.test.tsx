@@ -8,6 +8,7 @@ import { buildTokenApplyUrl } from '../src/lib/format';
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState(null, '', '/');
   delete window.cfsmBridge;
   delete window.__CFSM_MOCK_SCOPE__;
   delete window.__CFSM_MOCK_CLIPBOARD__;
@@ -38,7 +39,10 @@ it('offers a full token without disabling writes or hiding inspection', async ()
   click('只读');
   expect(screen.getByText(/只读 read/)).toBeVisible();
   key('Escape');
-  expect(button('+ 新增')).toBeEnabled();
+  for (const label of ['+ 新增', '排序', '全量 DDNS']) {
+    expect(button(label)).toBeEnabled();
+    expect(button(label).querySelector('svg')).toHaveAttribute('width', '12');
+  }
   click('+ 新增');
   expect(screen.getByRole('alert')).toHaveTextContent('scope: full');
   click('去面板申请读写 Token ↗');
@@ -47,10 +51,27 @@ it('offers a full token without disabling writes or hiding inspection', async ()
   );
   click('关闭提示');
   more();
+  for (const label of ['编辑', 'DDNS', '安装命令', '删除']) {
+    expect(button(label)).toBeEnabled();
+    expect(button(label).querySelector('svg')).toHaveAttribute('width', '12');
+  }
+  vi.spyOn(b, 'getServerDetail').mockResolvedValue({
+    ok: true,
+    data: {
+      server: { name: 'Demo', tags: ['Demo'], billing_cycle: 'half_year', traffic_calc_type: 'max' },
+      asset_meta: null,
+      ddns: null,
+      probe_health: null,
+    },
+  });
   click('查看完整配置');
   expect(await screen.findByLabelText('节点名称')).toHaveAttribute('readonly');
   expect(screen.getByText(/当前为只读模式/)).toBeVisible();
   expect(screen.queryByText('保存修改')).toBeNull();
+  expect(screen.getByText('Demo', { selector: 'span' })).toHaveClass('chip');
+  click('财务与流量');
+  expect(screen.getByLabelText('计费周期')).toHaveValue('半年付');
+  expect(screen.getByLabelText('计费方式')).toHaveValue('取最大单向');
   key('Escape');
   for (const k of ['e', 'd', 'c']) {
     key(k);
@@ -97,17 +118,15 @@ it('creates with inline install command and requests another only on OS change',
 });
 it('hydrates once in StrictMode and submits only changed fields after confirming shutdown', async () => {
   const b = setup(),
-    get = vi
-      .spyOn(b, 'getServerDetail')
-      .mockResolvedValue({
-        ok: true,
-        data: {
-          server: { name: 'Authority', traffic_limit: 100 },
-          asset_meta: { provider: 'Private' },
-          ddns: null,
-          probe_health: null,
-        },
-      }),
+    get = vi.spyOn(b, 'getServerDetail').mockResolvedValue({
+      ok: true,
+      data: {
+        server: { name: 'Authority', traffic_limit: 100 },
+        asset_meta: { provider: 'Private' },
+        ddns: null,
+        probe_health: null,
+      },
+    }),
     update = vi.spyOn(b, 'updateServer');
   key('e');
   expect(button('保存修改')).toBeDisabled();
@@ -142,6 +161,12 @@ it('validates FQDNs and locks proxied TTL', async () => {
   if (!toggle.checked) fireEvent.click(toggle);
   expect(screen.getByLabelText('TTL')).toBeDisabled();
   expect(screen.getByLabelText('TTL')).toHaveValue('1');
+  expect(screen.getByText(/小黄云代理要求 TTL/)).toHaveClass('warning');
+  expect(
+    within(screen.getByLabelText('记录类型'))
+      .getAllByRole('option')
+      .map((o) => o.textContent),
+  ).toEqual(['仅 IPv4 (A)', '仅 IPv6 (AAAA)', '双栈 (A + AAAA)']);
   click('保存配置');
   await screen.findByText('DDNS 已保存');
   expect(save).toHaveBeenCalledWith(
@@ -238,22 +263,23 @@ it('routes all web links through canonical admin destinations', () => {
   expect(urls.join()).not.toMatch(/tab=(alerts|audit)/);
 });
 it('validates automatic discovery and exposes the web fallback when disabled', async () => {
+  window.history.replaceState(null, '', '?mockAutoDiscovery=0');
   const b = setup();
-  const auto = vi
-    .spyOn(b, 'getAutoDiscoveryCommand')
-    .mockResolvedValue({
-      ok: true,
-      data: { mode: 'install', targetOs: 'mac', autoDiscoveryEnabled: false, command: 'demo' },
-    });
+  const auto = vi.spyOn(b, 'getAutoDiscoveryCommand');
   click('+ 新增');
   click('自动发现脚本');
+  expect(screen.getByLabelText('安装方式')).toHaveDisplayValue('当前用户');
+  fill(screen.getByLabelText('安装方式'), 'cfsm-user');
+  expect(screen.getByLabelText('安装方式')).toHaveDisplayValue('专用 cfsm 用户');
   fill(screen.getByLabelText('目标系统'), 'mac');
   fill(screen.getByLabelText('自定义名称'), 'Demo');
   click('生成脚本');
   await screen.findByText('去 Web 端开启 ↗');
-  expect(auto).toHaveBeenCalledWith(expect.objectContaining({ target_os: 'mac', name: 'Demo' }));
+  expect(auto).toHaveBeenCalledWith(
+    expect.objectContaining({ target_os: 'mac', name: 'Demo', install_mode: 'cfsm-user' }),
+  );
   click('去 Web 端开启 ↗');
-  expect(b.openExternal).toHaveBeenCalledWith(base + '/admin?tab=settings&section=security');
+  expect(b.openExternal).toHaveBeenCalledWith(base + '/admin?tab=settings&section=display');
 });
 it('requires an explicit confirmation for traffic offsets and guards input shortcuts', async () => {
   const b = setup(),
@@ -311,4 +337,28 @@ it('dismisses the read notice after 4.5 seconds and ignores declined clipboard t
   expect(screen.getByRole('alert')).toBeVisible();
   act(() => vi.advanceTimersByTime(1));
   expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('describes visibility changes and localizes all billing and traffic options', async () => {
+  setup();
+  key('e');
+  const hidden = await screen.findByLabelText('隐藏节点（开启后不对访客展示）');
+  fireEvent.click(hidden);
+  expect(screen.getByLabelText('已隐藏（取消勾选以恢复显示）')).toBeChecked();
+  click('财务与流量');
+  const labels = (name: string) =>
+    within(screen.getByLabelText(name))
+      .getAllByRole('option')
+      .map((o) => o.textContent);
+  expect(labels('计费周期')).toEqual([
+    '月付',
+    '季付',
+    '半年付',
+    '年付',
+    '两年付',
+    '三年付',
+    '四年付',
+    '五年付',
+  ]);
+  expect(labels('计费方式')).toEqual(['双向总计', '仅出站', '仅入站', '取最大单向']);
 });

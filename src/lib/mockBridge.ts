@@ -1676,6 +1676,9 @@ export function createMockBridge(): CfsmBridge {
         name: options.name,
         autoDiscovery: true,
       });
+      if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mockAutoDiscovery') === '0') {
+        cmd.autoDiscoveryEnabled = false;
+      }
       return {
         ok: true,
         data: cmd,

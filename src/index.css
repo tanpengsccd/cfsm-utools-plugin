@@ -192,6 +192,10 @@ button[aria-pressed='true'] {
 button.bad[aria-pressed='true'] {
   color: var(--danger);
 }
+.strip.groups {
+  min-width: 0;
+  margin-right: 10px;
+}
 .groups button {
   font-size: 12px;
   padding-block: 4px;
@@ -780,6 +784,23 @@ nav > button {
   width: 13px;
   height: 13px;
 }
+.drawer button.bad,
+.drawer button.bad:hover {
+  color: var(--danger);
+}
+.drawer header button,
+.drawer button.locked,
+button.locked,
+button.locked:hover {
+  color: var(--muted);
+}
+.drawer header button:hover {
+  color: var(--text);
+}
+.locked svg {
+  width: 12px;
+  height: 12px;
+}
 .locked {
   opacity: 0.68;
   border: 1px dashed var(--muted);
@@ -834,6 +855,13 @@ textarea {
   padding: 8px 14px;
   border-bottom: 1px solid var(--line);
   justify-content: space-between;
+}
+.chip {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--soft);
+  color: var(--accent);
+  padding: 4px 8px;
 }
 .drawer .scroll .wrap button,
 .wrap button {
@@ -947,6 +975,21 @@ dialog header {
   .float {
     flex-wrap: wrap;
     justify-content: center;
+  }
+}
+@media (max-width: 700px) {
+  .management {
+    height: auto;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    padding-block: 3px;
+  }
+  .management .groups {
+    flex: 0 0 100%;
+    margin-right: 0;
+  }
+  .management select {
+    margin-left: auto;
   }
 }
 .drawer .sheet > .scroll {

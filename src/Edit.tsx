@@ -3,7 +3,7 @@ import { normalizeServerItem } from './lib/normalizer';
 import { getBridge } from './lib/mockBridge';
 import { validateAssetMetaPatch, validateServerPatch, ALLOWED_BILLING_CYCLES } from './lib/validators';
 import { Modal } from './Settings';
-import { Apply, Check, Choices, Groups, Chips, TaskButton, type Target } from './Controls';
+import { Apply, Check, choiceLabel, Choices, Groups, Chips, TaskButton, type Target } from './Controls';
 import type { ServerPatchPayload, AssetMetaPatch } from './types/cfsm';
 
 type Key = Exclude<keyof ServerPatchPayload, 'asset_meta'> | keyof AssetMetaPatch;
@@ -116,15 +116,7 @@ export function EditServerDrawer(t: Target) {
             {!options.some((v) => String(v) === props.value) && (
               <option value={props.value}>{props.value || '默认'}</option>
             )}
-            {k === 'traffic_overage_action' ? (
-              <>
-                <option value="none">none · 仅告警</option>
-                <option value="throttle">throttle · 限速</option>
-                <option value="shutdown">shutdown · 超限关机</option>
-              </>
-            ) : (
-              <Choices items={options} />
-            )}
+            <Choices items={options} />
           </select>
         ) : k === 'note' || k === 'extra' ? (
           <textarea
@@ -134,7 +126,13 @@ export function EditServerDrawer(t: Target) {
             readOnly={read}
           />
         ) : (
-          <input {...props} type={type} readOnly={read} list={k === 'server_group' ? 'groups' : undefined} />
+          <input
+            {...props}
+            value={options && read ? choiceLabel(props.value) : props.value}
+            type={type}
+            readOnly={read}
+            list={k === 'server_group' ? 'groups' : undefined}
+          />
         )}
       </label>
     );
@@ -185,8 +183,11 @@ export function EditServerDrawer(t: Target) {
                       read={read}
                       on={on(draft[k])}
                       label={
-                        switches[k] +
-                        (k === 'is_hidden' && !read ? (on(draft[k]) ? ' · 取消隐藏' : ' · 重新隐藏') : '')
+                        k === 'is_hidden'
+                          ? on(draft[k])
+                            ? '已隐藏（取消勾选以恢复显示）'
+                            : '隐藏节点（开启后不对访客展示）'
+                          : switches[k]
                       }
                       set={(v) => change(k, String(v))}
                     />
