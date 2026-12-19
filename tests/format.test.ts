@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildAdminDeepLink,
   buildTokenApplyUrl,
   formatBytes,
   formatExpiryText,
@@ -95,4 +96,55 @@ it('builds read-only token links under the normalized panel path', () => {
   );
   for (const invalid of ['', 'ftp://example.com', 'https:abc', 'https://', 'https://user@example.com', 'https://panel.example.com\\bad'])
     expect(buildTokenApplyUrl(invalid)).toBe('');
+});
+
+it('builds full-scope token upgrade links and canonical L3 admin deep links without invalid tabs', () => {
+  expect(buildTokenApplyUrl('https://panel.example.com/admin?foo=1#bar', { scope: 'full' })).toBe(
+    'https://panel.example.com/admin?tab=api_tokens&action=create_token&scope=full&name=uTools%20CFSM%20Write',
+  );
+  expect(
+    buildTokenApplyUrl('https://panel.example.com/sub/', {
+      scope: 'full',
+      name: 'My Ops Key',
+      apiIndex: 2,
+    }),
+  ).toBe(
+    'https://panel.example.com/sub/admin?tab=api_tokens&action=create_token&scope=full&name=My%20Ops%20Key&apiIndex=2',
+  );
+
+  const base = 'https://panel.example.com/admin/anything?old=1#hash';
+  expect(buildAdminDeepLink(base, 'security')).toBe('https://panel.example.com/admin?tab=settings&section=security');
+  expect(buildAdminDeepLink(base, 'api_tokens')).toBe('https://panel.example.com/admin?tab=api_tokens');
+  expect(buildAdminDeepLink(base, 'cloudflare')).toBe('https://panel.example.com/admin?tab=settings&section=cloudflare');
+  expect(buildAdminDeepLink(base, 'notifications')).toBe('https://panel.example.com/admin?tab=settings&section=notifications');
+  expect(buildAdminDeepLink(base, 'audit')).toBe('https://panel.example.com/admin?tab=apiMcp');
+  expect(buildAdminDeepLink(base, 'display')).toBe('https://panel.example.com/admin?tab=settings&section=display');
+  expect(buildAdminDeepLink(base, 'ping')).toBe('https://panel.example.com/admin?tab=settings&section=ping');
+  expect(buildAdminDeepLink(base, 'database')).toBe('https://panel.example.com/admin?tab=database');
+  expect(buildAdminDeepLink(base, 'themeStore')).toBe('https://panel.example.com/admin?tab=themeStore');
+  expect(buildAdminDeepLink(base, 'editServer', { serverId: 'srv-01', apiIndex: 1 })).toBe(
+    'https://panel.example.com/admin?edit=srv-01&apiIndex=1',
+  );
+  expect(buildAdminDeepLink(base, { target: 'editServer', serverId: 'srv-02' })).toBe(
+    'https://panel.example.com/admin?edit=srv-02',
+  );
+  expect(buildAdminDeepLink(base, 'editServer')).toBe('');
+
+  // 严禁输出无效的 tab=alerts 或 tab=audit
+  const allTargets = [
+    'security',
+    'api_tokens',
+    'cloudflare',
+    'notifications',
+    'audit',
+    'display',
+    'ping',
+    'database',
+    'themeStore',
+  ] as const;
+  for (const target of allTargets) {
+    const link = buildAdminDeepLink(base, target);
+    expect(link).not.toContain('tab=alerts');
+    expect(link).not.toContain('tab=audit');
+  }
 });

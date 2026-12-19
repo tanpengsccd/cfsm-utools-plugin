@@ -1,7 +1,16 @@
 import type { CfsmBridge } from '../types/bridge';
 import type {
+  AgentCommandOptions,
+  AgentCommandResult,
+  AutoDiscoveryCommandOptions,
+  BridgeFailure,
+  BridgeResult,
   CachedSnapshot,
   ClearCacheResult,
+  DdnsSyncItemResult,
+  DdnsSyncPayload,
+  DdnsSyncResult,
+  DdnsUpdatePayload,
   FetchSnapshotOptions,
   FetchSnapshotResult,
   OpenExternalResult,
@@ -9,13 +18,22 @@ import type {
   PlatformInfo,
   PluginConfig,
   ProxyMode,
+  RawCfsmServer,
+  RawDdnsItem,
   SaveConfigResult,
+  ServerCreatePayload,
+  ServerDetailData,
+  ServerInstallOptions,
+  ServerPatchPayload,
   SshTarget,
   SystemProxyInfo,
   TestConnectionCandidate,
   TestConnectionResult,
+  TokenMeta,
+  TokenScope,
 } from '../types/cfsm';
 import { formatSshCommand } from './format';
+import { validateDdnsConfig, validateServerCreate, validateServerPatch } from './validators';
 
 const MOCK_STORAGE_CONFIG_KEY = 'cfsm_utools_mock_config_v1';
 const MOCK_STORAGE_SNAPSHOT_KEY = 'cfsm_utools_mock_snapshot_v1';
@@ -25,7 +43,7 @@ const ALLOWED_MOCK_PROXY_PROTOCOLS = new Set(['http:', 'https:', 'socks5:', 'soc
 
 const DEFAULT_MOCK_CONFIG: PluginConfig = {
   baseUrl: 'https://panel.example.com',
-  apiToken: 'cfsm_demo_readonly_token_placeholder',
+  apiToken: 'cfsm_demo_token_placeholder_0001',
   customUserAgent: 'CFSM-uTools-Plugin/0.1.0',
   refreshCooldownSec: 30,
   ddnsRefreshIntervalSec: 600,
@@ -39,7 +57,126 @@ const DEFAULT_MOCK_CONFIG: PluginConfig = {
   showHiddenServers: false,
   preferredIpVersion: 'v4',
   compactCards: false,
+  tokenScope: 'full',
+  tokenMeta: null,
+  dangerUndoDelaySec: 10,
 };
+
+function resolveEffectiveMockScope(configScope?: TokenScope, tokenHint?: string): 'read' | 'full' {
+  if (typeof window !== 'undefined') {
+    const winScope = window.__CFSM_MOCK_SCOPE__;
+    if (winScope === 'read' || winScope === 'full') return winScope;
+    try {
+      const params = new URLSearchParams(window.location?.search || '');
+      const queryScope = params.get('mockScope')?.trim().toLowerCase();
+      if (queryScope === 'read' || queryScope === 'full') return queryScope;
+    } catch {
+      // 忽略非法 location.search
+    }
+  }
+  if (tokenHint) {
+    const lower = tokenHint.toLowerCase();
+    if (lower.includes('readonly') || lower.includes('_read_')) return 'read';
+    if (lower.includes('write') || lower.includes('_full_')) return 'full';
+  }
+  if (configScope === 'read' || configScope === 'full') return configScope;
+  return 'full';
+}
+
+function buildMockTokenMeta(scope: 'read' | 'full'): TokenMeta {
+  return {
+    scope,
+    source: 'me',
+    kind: 'api_token',
+    name: scope === 'full' ? 'uTools CFSM Write (Mock)' : 'uTools CFSM Read (Mock)',
+    tokenPrefix: scope === 'full' ? 'cfsm_demo_wr...' : 'cfsm_demo_rd...',
+    expiresAt: null,
+    canRead: true,
+    canMutate: scope === 'full',
+    canManageCredentials: false,
+    detectedAt: Date.now(),
+  };
+}
+
+function buildReadonlyFailure(tokenMeta: TokenMeta): BridgeFailure {
+  return {
+    ok: false,
+    code: 'FORBIDDEN_READONLY',
+    errorCode: 'FORBIDDEN_READONLY',
+    httpStatus: 403,
+    message: '当前为只读令牌（scope: read），需要完整读写令牌（scope: full）才能执行此操作',
+    tokenMeta,
+  };
+}
+
+function buildMockAgentCommand(
+  baseUrl: string,
+  options: {
+    mode: 'install' | 'uninstall';
+    target_os: 'linux' | 'docker' | 'windows' | 'mac';
+    serverId?: string;
+    install_mode?: 'current-user' | 'cfsm-user';
+    gh_proxy?: string;
+    version?: string;
+    auto_update?: boolean;
+    name?: string;
+    autoDiscovery?: boolean;
+  },
+): AgentCommandResult {
+  const host = (baseUrl || 'https://panel.example.com').replace(/\/+$/, '');
+  const secret = 'demo_api_secret_placeholder';
+  const proxyPrefix = options.gh_proxy ? `${options.gh_proxy.replace(/\/+$/, '')}/` : '';
+  const verFlag = options.version ? ` --version ${options.version}` : '';
+  const autoUpdFlag = options.auto_update ? ' --auto-update' : '';
+  const idPart = options.serverId ? ` --id ${options.serverId}` : '';
+  const namePart = options.name ? ` --name "${options.name.replace(/"/g, '')}"` : '';
+
+  if (options.mode === 'uninstall') {
+    if (options.target_os === 'windows') {
+      return {
+        command: `irm ${proxyPrefix}https://raw.example.com/cfsm-agent/uninstall.ps1 | iex`,
+        mode: 'uninstall',
+        targetOs: 'windows',
+      };
+    }
+    if (options.target_os === 'docker') {
+      return {
+        command: 'docker rm -f cfsm-agent',
+        mode: 'uninstall',
+        targetOs: 'docker',
+      };
+    }
+    return {
+      command: `curl -fsSL ${proxyPrefix}https://raw.example.com/cfsm-agent/install.sh | bash -s -- uninstall`,
+      mode: 'uninstall',
+      targetOs: options.target_os,
+    };
+  }
+
+  if (options.target_os === 'docker') {
+    return {
+      command: `docker run -d --name cfsm-agent --restart unless-stopped -e CFSM_HOST=${host} -e CFSM_SECRET=${secret}${options.serverId ? ` -e CFSM_ID=${options.serverId}` : ''} ghcr.io/example/cfsm-agent:latest`,
+      mode: 'install',
+      targetOs: 'docker',
+      ...(options.autoDiscovery ? { autoDiscoveryEnabled: true } : {}),
+    };
+  }
+  if (options.target_os === 'windows') {
+    return {
+      command: `irm ${proxyPrefix}https://raw.example.com/cfsm-agent/install.ps1 | iex; Install-CfsmAgent -Host ${host} -Secret ${secret}${options.serverId ? ` -Id ${options.serverId}` : ''}`,
+      mode: 'install',
+      targetOs: 'windows',
+      ...(options.autoDiscovery ? { autoDiscoveryEnabled: true } : {}),
+    };
+  }
+  const userFlag = options.install_mode === 'cfsm-user' ? ' --user cfsm' : '';
+  return {
+    command: `curl -fsSL ${proxyPrefix}https://raw.example.com/cfsm-agent/install.sh | bash -s -- --host ${host} --secret ${secret}${idPart}${namePart}${userFlag}${verFlag}${autoUpdFlag}`,
+    mode: 'install',
+    targetOs: options.target_os,
+    ...(options.autoDiscovery ? { autoDiscoveryEnabled: true } : {}),
+  };
+}
 
 export function validateProxyUrl(raw: string): { ok: true; value: string; sanitized: string } | { ok: false; message: string } {
   if (/[\u0000-\u001f\u007f]/.test(raw)) {
@@ -89,12 +226,23 @@ function normalizeMockConfig(raw: Partial<PluginConfig> | null | undefined): Plu
   const proxyUrl = checkedProxy.ok ? checkedProxy.value : '';
   let proxyMode: ProxyMode = ALLOWED_MOCK_PROXY_MODES.has(merged.proxyMode) ? merged.proxyMode : 'system';
   if (proxyMode === 'custom' && !proxyUrl) proxyMode = 'system';
+  const dangerUndoDelaySec = Math.max(
+    0,
+    Math.min(60, Math.round(Number(merged.dangerUndoDelaySec ?? DEFAULT_MOCK_CONFIG.dangerUndoDelaySec) || 0)),
+  );
+  const tokenScope =
+    merged.tokenScope === 'read' || merged.tokenScope === 'full' || merged.tokenScope === 'unknown'
+      ? merged.tokenScope
+      : DEFAULT_MOCK_CONFIG.tokenScope;
   return {
     ...merged,
     requestTimeoutSec,
     requestTimeoutMs: requestTimeoutSec * 1000,
     proxyMode,
     proxyUrl,
+    tokenScope,
+    tokenMeta: merged.tokenMeta ?? null,
+    dangerUndoDelaySec,
   };
 }
 
@@ -874,6 +1022,35 @@ export function createMockBridge(): CfsmBridge {
   let memorySnapshot: CachedSnapshot | null =
     readLocalStorageJson<CachedSnapshot>(MOCK_STORAGE_SNAPSHOT_KEY) || buildMockSnapshot();
   let activeMockTestCancel: (() => void) | null = null;
+  let memoryClipboardText = '';
+  let mockIdCounter = 100;
+
+  function currentTokenMeta(tokenHint?: string): TokenMeta {
+    const scope = resolveEffectiveMockScope(memoryConfig.tokenScope, tokenHint);
+    return buildMockTokenMeta(scope);
+  }
+
+  function ensureSnapshot(): CachedSnapshot {
+    if (!memorySnapshot) {
+      memorySnapshot = buildMockSnapshot(Date.now());
+      memorySnapshot.sourceBaseUrl = memoryConfig.baseUrl || 'https://panel.example.com';
+    }
+    return memorySnapshot;
+  }
+
+  function persistSnapshot(): void {
+    if (memorySnapshot) {
+      writeLocalStorageJson(MOCK_STORAGE_SNAPSHOT_KEY, memorySnapshot);
+    }
+  }
+
+  function requireWriteAccess(): BridgeFailure | null {
+    const meta = currentTokenMeta();
+    if (meta.scope !== 'full') {
+      return buildReadonlyFailure(meta);
+    }
+    return null;
+  }
 
   return {
     ensureMainPush(): boolean {
@@ -905,7 +1082,12 @@ export function createMockBridge(): CfsmBridge {
     },
 
     loadConfig(): PluginConfig {
-      return { ...memoryConfig };
+      const meta = currentTokenMeta();
+      return {
+        ...memoryConfig,
+        tokenScope: meta.scope,
+        tokenMeta: memoryConfig.tokenMeta || meta,
+      };
     },
 
     saveConfig(partial: Partial<PluginConfig>): SaveConfigResult {
@@ -952,6 +1134,10 @@ export function createMockBridge(): CfsmBridge {
         nextTimeoutSec = Math.max(3, Math.min(30, Math.round((Number(partial.requestTimeoutMs) || memoryConfig.requestTimeoutMs) / 1000)));
       }
 
+      const nextDangerUndoDelaySec = partial.dangerUndoDelaySec !== undefined
+        ? Math.max(0, Math.min(60, Math.round(Number(partial.dangerUndoDelaySec) || 0)))
+        : (memoryConfig.dangerUndoDelaySec ?? 10);
+
       memoryConfig = {
         ...memoryConfig,
         ...partial,
@@ -962,6 +1148,7 @@ export function createMockBridge(): CfsmBridge {
         requestTimeoutMs: nextTimeoutSec * 1000,
         refreshCooldownSec: Math.max(30, Math.min(3600, Math.round(partial.refreshCooldownSec ?? memoryConfig.refreshCooldownSec))),
         ddnsRefreshIntervalSec: Math.max(60, Math.min(86400, Math.round(partial.ddnsRefreshIntervalSec ?? memoryConfig.ddnsRefreshIntervalSec))),
+        dangerUndoDelaySec: nextDangerUndoDelaySec,
       };
       writeLocalStorageJson(MOCK_STORAGE_CONFIG_KEY, { ...memoryConfig, apiToken: DEFAULT_MOCK_CONFIG.apiToken });
       return { ok: true, config: { ...memoryConfig } };
@@ -992,22 +1179,30 @@ export function createMockBridge(): CfsmBridge {
           snapshot: memorySnapshot,
           latencyMs: 12,
           errorCode: 'CONFIG_MISSING',
-          message: '请先配置面板地址与只读 API Token',
+          message: '请先配置面板地址与 API Token',
           warnings: [],
         };
       }
 
-      const fresh = buildMockSnapshot(Date.now());
-      fresh.sourceBaseUrl = memoryConfig.baseUrl;
-      if (options?.includeDdns === false) {
-        fresh.ddnsItems = memorySnapshot?.ddnsItems || [];
-      }
+      const now = Date.now();
+      const baseSnap = memorySnapshot ? { ...memorySnapshot } : buildMockSnapshot(now);
+      const fresh: CachedSnapshot = {
+        ...baseSnap,
+        sourceBaseUrl: memoryConfig.baseUrl,
+        fetchedAt: now,
+        ddnsFetchedAt: options?.includeDdns === false ? baseSnap.ddnsFetchedAt : now,
+        meta: {
+          ...baseSnap.meta,
+          total: baseSnap.rawServers.length,
+        },
+      };
       memorySnapshot = fresh;
-      writeLocalStorageJson(MOCK_STORAGE_SNAPSHOT_KEY, fresh);
+      persistSnapshot();
 
       const routeLabel = memoryConfig.proxyMode === 'custom' && memoryConfig.proxyUrl
         ? `自定义代理 ${(validateProxyUrl(memoryConfig.proxyUrl) as { ok: true; sanitized: string }).sanitized || memoryConfig.proxyUrl}`
         : '直连';
+      const tokenMeta = currentTokenMeta();
 
       return {
         ok: true,
@@ -1015,6 +1210,7 @@ export function createMockBridge(): CfsmBridge {
         snapshot: { ...fresh },
         latencyMs: Math.max(8, Date.now() - startedAt),
         routeLabel,
+        tokenMeta,
         warnings: [],
       };
     },
@@ -1083,8 +1279,9 @@ export function createMockBridge(): CfsmBridge {
         routeLabel = `自定义代理 ${checked.sanitized}`;
       }
 
-      const snap = buildMockSnapshot();
+      const snap = ensureSnapshot();
       const onlineCount = snap.rawServers.filter((s) => Boolean(s.is_online)).length;
+      const tokenMeta = currentTokenMeta(candidate.apiToken);
       return {
         ok: true,
         latencyMs: 36,
@@ -1092,16 +1289,25 @@ export function createMockBridge(): CfsmBridge {
         onlineCount,
         errorCode: null,
         routeLabel,
+        tokenMeta,
         message: `Mock 连接成功，共发现 ${snap.rawServers.length} 台服务器（在线 ${onlineCount} 台）`,
       };
     },
 
     copyText(text: string): boolean {
+      memoryClipboardText = String(text ?? '');
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        void navigator.clipboard.writeText(String(text ?? '')).catch(() => {});
+        void navigator.clipboard.writeText(memoryClipboardText).catch(() => {});
         return true;
       }
       return true;
+    },
+
+    readClipboardText(): string {
+      if (typeof window !== 'undefined' && typeof window.__CFSM_MOCK_CLIPBOARD__ === 'string') {
+        return window.__CFSM_MOCK_CLIPBOARD__;
+      }
+      return memoryClipboardText;
     },
 
     openExternal(url: string): OpenExternalResult {
@@ -1138,6 +1344,469 @@ export function createMockBridge(): CfsmBridge {
         copied: true,
         command,
         message: '预览模式已复制 SSH 命令到剪贴板',
+      };
+    },
+
+    async probeTokenMeta(input?: Partial<PluginConfig>): Promise<BridgeResult<TokenMeta>> {
+      const meta = currentTokenMeta(input?.apiToken);
+      return {
+        ok: true,
+        data: meta,
+        httpStatus: 200,
+        latencyMs: 18,
+        routeLabel: '直连',
+        tokenMeta: meta,
+      };
+    },
+
+    async getServerDetail(serverId: string): Promise<BridgeResult<ServerDetailData>> {
+      const cleanId = String(serverId ?? '').trim();
+      if (!cleanId) {
+        return { ok: false, code: 'VALIDATION_ERROR', errorCode: 'VALIDATION_ERROR', message: '节点 ID 不能为空' };
+      }
+      const snap = ensureSnapshot();
+      const server = snap.rawServers.find((item) => String(item.id) === cleanId);
+      if (!server) {
+        return { ok: false, code: 'NOT_FOUND', errorCode: 'NOT_FOUND', httpStatus: 404, message: '未找到指定节点' };
+      }
+      const ddns = snap.ddnsItems.find((item) => String(item.server_id ?? '') === cleanId) || null;
+      const assetMeta = (server.asset_meta && typeof server.asset_meta === 'object'
+        ? (server.asset_meta as Record<string, unknown>)
+        : null);
+      const probeHealth = (server.probe_health && typeof server.probe_health === 'object'
+        ? (server.probe_health as Record<string, unknown>)
+        : null);
+      return {
+        ok: true,
+        data: {
+          server: { ...server },
+          asset_meta: assetMeta ? { ...assetMeta } : null,
+          ddns: ddns ? { ...ddns } : null,
+          probe_health: probeHealth ? { ...probeHealth } : null,
+          ddnsSource: ddns ? 'server_detail' : 'none',
+        },
+        httpStatus: 200,
+        latencyMs: 14,
+        routeLabel: '直连',
+        tokenMeta: currentTokenMeta(),
+      };
+    },
+
+    async createServer(
+      payload: ServerCreatePayload,
+    ): Promise<BridgeResult<{ server: RawCfsmServer; installCommand?: AgentCommandResult | null }>> {
+      const blocked = requireWriteAccess();
+      if (blocked) return blocked;
+
+      const checked = validateServerCreate(payload);
+      if (!checked.ok || !checked.value) {
+        return {
+          ok: false,
+          code: 'VALIDATION_ERROR',
+          errorCode: 'VALIDATION_ERROR',
+          message: checked.firstError || '新增节点参数无效',
+          details: checked.errors,
+        };
+      }
+
+      const snap = ensureSnapshot();
+      const val = checked.value;
+      mockIdCounter += 1;
+      const newId = `11111111-1111-4111-8111-${String(mockIdCounter).padStart(12, '0')}`;
+      const newServer: RawCfsmServer = {
+        id: newId,
+        name: val.name,
+        server_group: val.server_group || '',
+        region: val.region || '',
+        tags: Array.isArray(val.tags) ? val.tags.join(',') : (val.tags || ''),
+        note: val.note || '',
+        is_online: false,
+        is_hidden: val.is_hidden ? '1' : '0',
+        offline_notify_disabled: val.offline_notify_disabled ? '1' : '0',
+        sort_order: snap.rawServers.length + 1,
+        last_updated: 0,
+        cpu: 0,
+        cpu_cores: 0,
+        ram_used: 0,
+        ram_total: 0,
+        disk_used: 0,
+        disk_total: 0,
+        net_in_speed: 0,
+        net_out_speed: 0,
+        price: val.price !== undefined && val.price !== null ? String(val.price) : '',
+        currency: val.currency || '$',
+        billing_cycle: val.billing_cycle || 'month',
+        expire_date: val.expire_date || '',
+        auto_renewal: val.auto_renewal ? '1' : '0',
+        traffic_limit: val.traffic_limit !== undefined && val.traffic_limit !== null ? String(val.traffic_limit) : '',
+        traffic_calc_type: val.traffic_calc_type || 'total',
+        reset_day: val.reset_day ?? 1,
+        traffic_overage_action: val.traffic_overage_action || 'none',
+        traffic_throttle_kbps: val.traffic_throttle_kbps ?? null,
+        ip_v4: '',
+        ip_v4_address: '',
+        ip_v6: '',
+        ip_v6_address: '',
+        asset_meta: val.asset_meta ? { ...val.asset_meta } : {},
+      };
+
+      snap.rawServers = [...snap.rawServers, newServer];
+      snap.meta = { ...snap.meta, total: snap.rawServers.length };
+      persistSnapshot();
+
+      const installOpts: ServerInstallOptions = val.install_options || {};
+      const installCommand = val.include_install_command !== false
+        ? buildMockAgentCommand(memoryConfig.baseUrl, {
+            mode: 'install',
+            target_os: installOpts.target_os || 'linux',
+            serverId: newId,
+            install_mode: installOpts.install_mode,
+            gh_proxy: installOpts.gh_proxy,
+            version: installOpts.version,
+            auto_update: installOpts.auto_update,
+          })
+        : null;
+
+      return {
+        ok: true,
+        data: { server: { ...newServer }, installCommand },
+        httpStatus: 201,
+        latencyMs: 24,
+        routeLabel: '直连',
+        tokenMeta: currentTokenMeta(),
+      };
+    },
+
+    async updateServer(
+      serverId: string,
+      patch: ServerPatchPayload,
+    ): Promise<BridgeResult<{ server: RawCfsmServer }>> {
+      const blocked = requireWriteAccess();
+      if (blocked) return blocked;
+
+      const cleanId = String(serverId ?? '').trim();
+      if (!cleanId) {
+        return { ok: false, code: 'VALIDATION_ERROR', errorCode: 'VALIDATION_ERROR', message: '节点 ID 不能为空' };
+      }
+      const checked = validateServerPatch(patch);
+      if (!checked.ok || !checked.value) {
+        return {
+          ok: false,
+          code: 'VALIDATION_ERROR',
+          errorCode: 'VALIDATION_ERROR',
+          message: checked.firstError || '节点编辑参数无效',
+          details: checked.errors,
+        };
+      }
+
+      const snap = ensureSnapshot();
+      const idx = snap.rawServers.findIndex((item) => String(item.id) === cleanId);
+      if (idx === -1) {
+        return { ok: false, code: 'NOT_FOUND', errorCode: 'NOT_FOUND', httpStatus: 404, message: '未找到指定节点' };
+      }
+
+      const existing = snap.rawServers[idx];
+      const nextVal = checked.value;
+      const merged: RawCfsmServer = { ...existing, ...nextVal };
+
+      // 处理标签集合合并
+      const existingTags = String(existing.tags ?? '')
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean);
+      let nextTags = nextVal.tags !== undefined
+        ? (Array.isArray(nextVal.tags) ? nextVal.tags : String(nextVal.tags).split(',').map((t) => t.trim()).filter(Boolean))
+        : existingTags;
+      if (Array.isArray(nextVal.add_tags)) {
+        for (const t of nextVal.add_tags) {
+          if (!nextTags.includes(t)) nextTags.push(t);
+        }
+      }
+      if (Array.isArray(nextVal.remove_tags)) {
+        const rmSet = new Set(nextVal.remove_tags);
+        nextTags = nextTags.filter((t) => !rmSet.has(t));
+      }
+      merged.tags = nextTags.join(',');
+      delete merged.add_tags;
+      delete merged.remove_tags;
+
+      if (nextVal.is_hidden !== undefined) merged.is_hidden = nextVal.is_hidden ? '1' : '0';
+      if (nextVal.auto_renewal !== undefined) merged.auto_renewal = nextVal.auto_renewal ? '1' : '0';
+
+      if (nextVal.asset_meta) {
+        const prevMeta = (existing.asset_meta && typeof existing.asset_meta === 'object'
+          ? (existing.asset_meta as Record<string, unknown>)
+          : {});
+        const prevExtra = (prevMeta.extra && typeof prevMeta.extra === 'object'
+          ? (prevMeta.extra as Record<string, unknown>)
+          : {});
+        const nextAsset: Record<string, unknown> = { ...prevMeta, ...nextVal.asset_meta };
+        if (nextVal.asset_meta.extra !== undefined) {
+          nextAsset.extra = nextVal.asset_meta.replace_extra
+            ? nextVal.asset_meta.extra
+            : { ...prevExtra, ...(nextVal.asset_meta.extra || {}) };
+        }
+        delete nextAsset.replace_extra;
+        merged.asset_meta = nextAsset;
+      }
+
+      snap.rawServers = snap.rawServers.map((item, i) => (i === idx ? merged : item));
+      persistSnapshot();
+
+      return {
+        ok: true,
+        data: { server: { ...merged } },
+        httpStatus: 200,
+        latencyMs: 22,
+        routeLabel: '直连',
+        tokenMeta: currentTokenMeta(),
+      };
+    },
+
+    async deleteServer(
+      serverId: string,
+      confirm: true,
+    ): Promise<BridgeResult<{ deletedId: string }>> {
+      if (confirm !== true) {
+        return {
+          ok: false,
+          code: 'VALIDATION_ERROR',
+          errorCode: 'VALIDATION_ERROR',
+          message: '删除节点必须显式确认（confirm === true）',
+        };
+      }
+      const blocked = requireWriteAccess();
+      if (blocked) return blocked;
+
+      const cleanId = String(serverId ?? '').trim();
+      const snap = ensureSnapshot();
+      const exists = snap.rawServers.some((item) => String(item.id) === cleanId);
+      if (!exists) {
+        return { ok: false, code: 'NOT_FOUND', errorCode: 'NOT_FOUND', httpStatus: 404, message: '未找到指定节点' };
+      }
+
+      snap.rawServers = snap.rawServers.filter((item) => String(item.id) !== cleanId);
+      snap.ddnsItems = snap.ddnsItems.filter((item) => String(item.server_id ?? '') !== cleanId);
+      snap.meta = { ...snap.meta, total: snap.rawServers.length };
+      persistSnapshot();
+
+      return {
+        ok: true,
+        data: { deletedId: cleanId },
+        httpStatus: 200,
+        latencyMs: 20,
+        routeLabel: '直连',
+        tokenMeta: currentTokenMeta(),
+      };
+    },
+
+    async reorderServers(orderedIds: string[]): Promise<BridgeResult<{ orderedIds: string[] }>> {
+      const blocked = requireWriteAccess();
+      if (blocked) return blocked;
+
+      if (!Array.isArray(orderedIds) || orderedIds.length === 0) {
+        return { ok: false, code: 'VALIDATION_ERROR', errorCode: 'VALIDATION_ERROR', message: '排序节点 ID 列表不能为空' };
+      }
+      const snap = ensureSnapshot();
+      const orderMap = new Map<string, number>();
+      orderedIds.forEach((id, idx) => orderMap.set(String(id), idx + 1));
+
+      snap.rawServers = snap.rawServers
+        .map((srv) => {
+          const id = String(srv.id);
+          const nextOrder = orderMap.get(id);
+          return nextOrder !== undefined ? { ...srv, sort_order: nextOrder } : srv;
+        })
+        .sort((a, b) => Number(a.sort_order ?? 9999) - Number(b.sort_order ?? 9999));
+      persistSnapshot();
+
+      return {
+        ok: true,
+        data: { orderedIds: [...orderedIds] },
+        httpStatus: 200,
+        latencyMs: 18,
+        routeLabel: '直连',
+        tokenMeta: currentTokenMeta(),
+      };
+    },
+
+    async getAgentCommand(
+      serverId: string,
+      options: AgentCommandOptions,
+    ): Promise<BridgeResult<AgentCommandResult>> {
+      const blocked = requireWriteAccess();
+      if (blocked) return blocked;
+
+      const cleanId = String(serverId ?? '').trim();
+      if (!cleanId) {
+        return { ok: false, code: 'VALIDATION_ERROR', errorCode: 'VALIDATION_ERROR', message: '节点 ID 不能为空' };
+      }
+      const cmd = buildMockAgentCommand(options.host || memoryConfig.baseUrl, {
+        mode: options.mode,
+        target_os: options.target_os,
+        serverId: cleanId,
+        install_mode: options.install_mode,
+        gh_proxy: options.gh_proxy,
+        version: options.version,
+        auto_update: options.auto_update,
+      });
+      return {
+        ok: true,
+        data: cmd,
+        httpStatus: 200,
+        latencyMs: 15,
+        routeLabel: '直连',
+        tokenMeta: currentTokenMeta(),
+      };
+    },
+
+    async getAutoDiscoveryCommand(
+      options: AutoDiscoveryCommandOptions,
+    ): Promise<BridgeResult<AgentCommandResult>> {
+      const blocked = requireWriteAccess();
+      if (blocked) return blocked;
+
+      const cmd = buildMockAgentCommand(options.host || memoryConfig.baseUrl, {
+        mode: 'install',
+        target_os: options.target_os,
+        install_mode: options.install_mode,
+        gh_proxy: options.gh_proxy,
+        version: options.version,
+        auto_update: options.auto_update,
+        name: options.name,
+        autoDiscovery: true,
+      });
+      return {
+        ok: true,
+        data: cmd,
+        httpStatus: 200,
+        latencyMs: 15,
+        routeLabel: '直连',
+        tokenMeta: currentTokenMeta(),
+      };
+    },
+
+    async updateServerDdns(
+      serverId: string,
+      payload: DdnsUpdatePayload,
+    ): Promise<BridgeResult<{ ddns: RawDdnsItem }>> {
+      const blocked = requireWriteAccess();
+      if (blocked) return blocked;
+
+      const cleanId = String(serverId ?? '').trim();
+      if (!cleanId) {
+        return { ok: false, code: 'VALIDATION_ERROR', errorCode: 'VALIDATION_ERROR', message: '节点 ID 不能为空' };
+      }
+      const checked = validateDdnsConfig(payload);
+      if (!checked.ok || !checked.value) {
+        return {
+          ok: false,
+          code: 'VALIDATION_ERROR',
+          errorCode: 'VALIDATION_ERROR',
+          message: checked.firstError || 'DDNS 配置无效',
+          details: checked.errors,
+        };
+      }
+
+      const snap = ensureSnapshot();
+      const srv = snap.rawServers.find((item) => String(item.id) === cleanId);
+      if (!srv) {
+        return { ok: false, code: 'NOT_FOUND', errorCode: 'NOT_FOUND', httpStatus: 404, message: '未找到指定节点' };
+      }
+
+      const val = checked.value;
+      const prev = snap.ddnsItems.find((item) => String(item.server_id ?? '') === cleanId) || {};
+      const nextDdns: RawDdnsItem = {
+        ...prev,
+        server_id: cleanId,
+        server_name: String(srv.name || ''),
+        server_group: String(srv.server_group || ''),
+        current_ipv4: String(srv.ip_v4_address || ''),
+        current_ipv6: String(srv.ip_v6_address || ''),
+        enabled: val.enabled,
+        domain: val.domains.join(','),
+        domains: [...val.domains],
+        record_types: val.record_types,
+        proxied: val.proxied,
+        ttl: val.ttl,
+        zone_id: val.zone_id || String(prev.zone_id || 'zone_demo_001'),
+        last_status: prev.last_status || 'pending',
+        last_error: '',
+      };
+
+      const exists = snap.ddnsItems.some((item) => String(item.server_id ?? '') === cleanId);
+      snap.ddnsItems = exists
+        ? snap.ddnsItems.map((item) => (String(item.server_id ?? '') === cleanId ? nextDdns : item))
+        : [...snap.ddnsItems, nextDdns];
+      persistSnapshot();
+
+      return {
+        ok: true,
+        data: { ddns: { ...nextDdns } },
+        httpStatus: 200,
+        latencyMs: 20,
+        routeLabel: '直连',
+        tokenMeta: currentTokenMeta(),
+      };
+    },
+
+    async syncDdns(payload?: DdnsSyncPayload): Promise<BridgeResult<DdnsSyncResult>> {
+      const blocked = requireWriteAccess();
+      if (blocked) return blocked;
+
+      const snap = ensureSnapshot();
+      const targetId = payload?.serverId ? String(payload.serverId).trim() : '';
+      const now = Date.now();
+      const items: DdnsSyncItemResult[] = [];
+      let changedCount = 0;
+      let skippedCount = 0;
+
+      snap.ddnsItems = snap.ddnsItems.map((entry) => {
+        const sid = String(entry.server_id ?? '');
+        if (targetId && sid !== targetId) return entry;
+        if (!entry.enabled) {
+          skippedCount += 1;
+          items.push({ server_id: sid, server_name: String(entry.server_name || ''), status: 'skipped', changed: false });
+          return entry;
+        }
+        const drifted = Boolean(entry.ip_drifted) || Boolean(payload?.force);
+        if (drifted) changedCount += 1;
+        else skippedCount += 1;
+        items.push({
+          server_id: sid,
+          server_name: String(entry.server_name || ''),
+          status: drifted ? 'updated' : 'unchanged',
+          changed: drifted,
+          domains: Array.isArray(entry.domains) ? entry.domains.map(String) : [],
+          ipv4: String(entry.current_ipv4 || ''),
+          ipv6: String(entry.current_ipv6 || ''),
+        });
+        return {
+          ...entry,
+          last_synced_ipv4: entry.current_ipv4,
+          last_synced_ipv6: entry.current_ipv6,
+          last_synced_at: now,
+          last_trigger: 'manual',
+          last_status: drifted ? 'ok' : 'unchanged',
+          last_error: '',
+          ip_drifted: false,
+        };
+      });
+      persistSnapshot();
+
+      return {
+        ok: true,
+        data: {
+          syncedCount: items.length,
+          changedCount,
+          failedCount: 0,
+          skippedCount,
+          items,
+        },
+        httpStatus: 200,
+        latencyMs: 32,
+        routeLabel: '直连',
+        tokenMeta: currentTokenMeta(),
       };
     },
   };

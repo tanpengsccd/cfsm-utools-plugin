@@ -49,6 +49,20 @@ try {
   const ALLOWED_IP_VERSIONS = new Set(['v4', 'v6']);
   const ALLOWED_PROXY_MODES = new Set(['system', 'direct', 'custom']);
   const ALLOWED_PROXY_PROTOCOLS = new Set(['http:', 'https:', 'socks5:', 'socks5h:']);
+  const ALLOWED_TOKEN_SCOPES = new Set(['read', 'full', 'unknown']);
+  const ALLOWED_TOKEN_META_SOURCES = new Set(['header', 'me', 'mcp', 'fallback_403', 'unknown']);
+  const ALLOWED_HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
+  const ALLOWED_TARGET_OS = new Set(['linux', 'docker', 'windows', 'mac']);
+  const ALLOWED_AGENT_MODES = new Set(['install', 'uninstall']);
+  const ALLOWED_DDNS_RECORD_TYPES = new Set(['A', 'AAAA', 'both']);
+  const WRITE_MCP_TOOL_NAMES = new Set([
+    'cfsm_update_server',
+    'cfsm_create_server',
+    'cfsm_delete_server',
+    'cfsm_reorder_servers',
+  ]);
+  const CLIPBOARD_EXEC_TIMEOUT_MS = 600;
+  const MAX_CLIPBOARD_LENGTH = 4096;
 
   const DEFAULT_CONFIG = Object.freeze({
     baseUrl: '',
@@ -66,6 +80,9 @@ try {
     showHiddenServers: false,
     preferredIpVersion: 'v4',
     compactCards: false,
+    tokenScope: 'unknown',
+    tokenMeta: null,
+    dangerUndoDelaySec: 10,
   });
 
   const REGION_ALIASES = Object.freeze({
@@ -924,6 +941,52 @@ try {
     };
   }
 
+  function normalizeTokenScopeHeader(raw) {
+    if (Array.isArray(raw)) raw = raw[0];
+    const value = String(raw ?? '').trim().toLowerCase();
+    if (value === 'read' || value === 'full') return value;
+    return null;
+  }
+
+  function normalizeTokenMeta(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const scope = ALLOWED_TOKEN_SCOPES.has(raw.scope) ? raw.scope : 'unknown';
+    const source = ALLOWED_TOKEN_META_SOURCES.has(raw.source) ? raw.source : 'unknown';
+    const detectedAt = Number.isFinite(Number(raw.detectedAt)) && Number(raw.detectedAt) > 0
+      ? Math.round(Number(raw.detectedAt))
+      : Date.now();
+    return {
+      scope,
+      source,
+      kind: raw.kind ? stripControlChars(raw.kind, 64) : null,
+      name: raw.name ? stripControlChars(raw.name, 128) : null,
+      tokenPrefix: raw.tokenPrefix ? stripControlChars(raw.tokenPrefix, 64) : null,
+      expiresAt: raw.expiresAt ? stripControlChars(raw.expiresAt, 64) : null,
+      canRead: raw.canRead !== undefined ? Boolean(raw.canRead) : true,
+      canMutate: raw.canMutate !== undefined ? Boolean(raw.canMutate) : scope === 'full',
+      canManageCredentials: Boolean(raw.canManageCredentials),
+      detectedAt,
+    };
+  }
+
+  function buildTokenMeta(scope, source, extra) {
+    const cleanScope = ALLOWED_TOKEN_SCOPES.has(scope) ? scope : 'unknown';
+    const cleanSource = ALLOWED_TOKEN_META_SOURCES.has(source) ? source : 'unknown';
+    const ext = extra && typeof extra === 'object' ? extra : {};
+    return {
+      scope: cleanScope,
+      source: cleanSource,
+      kind: ext.kind ? stripControlChars(ext.kind, 64) : null,
+      name: ext.name ? stripControlChars(ext.name, 128) : null,
+      tokenPrefix: ext.tokenPrefix ? stripControlChars(ext.tokenPrefix, 64) : null,
+      expiresAt: ext.expiresAt ? stripControlChars(ext.expiresAt, 64) : null,
+      canRead: ext.canRead !== undefined ? Boolean(ext.canRead) : true,
+      canMutate: ext.canMutate !== undefined ? Boolean(ext.canMutate) : cleanScope === 'full',
+      canManageCredentials: Boolean(ext.canManageCredentials),
+      detectedAt: Number.isFinite(Number(ext.detectedAt)) ? Math.round(Number(ext.detectedAt)) : Date.now(),
+    };
+  }
+
   function normalizeConfigRecord(raw) {
     const src = raw && typeof raw === 'object' ? raw : {};
     const urlResult = validateBaseUrl(src.baseUrl ?? '');
@@ -945,6 +1008,11 @@ try {
     const preferredIpVersion = ALLOWED_IP_VERSIONS.has(src.preferredIpVersion)
       ? src.preferredIpVersion
       : DEFAULT_CONFIG.preferredIpVersion;
+    const tokenMeta = normalizeTokenMeta(src.tokenMeta);
+    const tokenScope = ALLOWED_TOKEN_SCOPES.has(src.tokenScope)
+      ? src.tokenScope
+      : (tokenMeta ? tokenMeta.scope : DEFAULT_CONFIG.tokenScope);
+    const dangerUndoDelaySec = clampInteger(src.dangerUndoDelaySec, 0, 60, DEFAULT_CONFIG.dangerUndoDelaySec);
 
     return {
       baseUrl,
@@ -962,6 +1030,9 @@ try {
       showHiddenServers: Boolean(src.showHiddenServers),
       preferredIpVersion,
       compactCards: Boolean(src.compactCards),
+      tokenScope,
+      tokenMeta,
+      dangerUndoDelaySec,
     };
   }
 
@@ -1495,8 +1566,37 @@ try {
     }
   }
 
+  function classifyHttpErrorCode(statusCode, apiCode) {
+    const codeStr = String(apiCode || '').trim().toLowerCase();
+    if (statusCode === 403 && (codeStr === 'insufficient_scope' || codeStr === 'credential_modification_forbidden')) {
+      return 'FORBIDDEN_READONLY';
+    }
+    if (statusCode === 401 || statusCode === 403) return 'AUTH_FAILED';
+    if (statusCode === 400 || statusCode === 422) return 'VALIDATION_ERROR';
+    if (statusCode === 404) return 'NOT_FOUND';
+    if (statusCode === 409) return 'CONFLICT';
+    if (statusCode === 429) return 'RATE_LIMITED';
+    return 'HTTP_ERROR';
+  }
+
+  function classifyApiBodyErrorCode(apiCode) {
+    const codeStr = String(apiCode || '').trim().toLowerCase();
+    if (codeStr === 'insufficient_scope' || codeStr === 'credential_modification_forbidden') {
+      return 'FORBIDDEN_READONLY';
+    }
+    if (codeStr === 'unauthorized' || codeStr === 'invalid_api_token') return 'AUTH_FAILED';
+    if (codeStr === 'validation_error' || codeStr === 'bad_request' || codeStr === 'invalid_input') {
+      return 'VALIDATION_ERROR';
+    }
+    if (codeStr === 'not_found') return 'NOT_FOUND';
+    if (codeStr === 'conflict') return 'CONFLICT';
+    return 'HTTP_ERROR';
+  }
+
   function performHttpJsonRequest({
     url,
+    method = 'GET',
+    body,
     token,
     userAgent,
     etag,
@@ -1508,6 +1608,35 @@ try {
     extraTlsOptions,
   }) {
     const startedAt = Date.now();
+    const upperMethod = String(method || 'GET').trim().toUpperCase();
+    if (!ALLOWED_HTTP_METHODS.has(upperMethod)) {
+      return Promise.resolve({
+        ok: false,
+        status: 0,
+        errorCode: 'VALIDATION_ERROR',
+        message: `不支持的 HTTP 方法：${upperMethod}`,
+        routeLabel: '直连',
+        elapsedMs: 0,
+      });
+    }
+
+    const isReadMethod = upperMethod === 'GET';
+    let bodyBuffer = null;
+    if (body !== undefined && !isReadMethod) {
+      try {
+        bodyBuffer = Buffer.from(JSON.stringify(body), 'utf8');
+      } catch (serErr) {
+        return Promise.resolve({
+          ok: false,
+          status: 0,
+          errorCode: 'VALIDATION_ERROR',
+          message: `请求体 JSON 序列化失败：${serErr?.message || String(serErr)}`,
+          routeLabel: '直连',
+          elapsedMs: 0,
+        });
+      }
+    }
+
     const effectiveTimeout = clampInteger(timeoutMs, minTimeoutMs, MAX_TIMEOUT_SEC * 1000, DEFAULT_CONFIG.requestTimeoutMs);
     const deadlineAt = startedAt + effectiveTimeout;
     const internalController = createRequestController();
@@ -1637,8 +1766,12 @@ try {
           'User-Agent': userAgent || DEFAULT_USER_AGENT,
           Connection: 'close',
         };
-        if (etag) {
+        if (isReadMethod && etag) {
           headers['If-None-Match'] = etag;
+        }
+        if (bodyBuffer) {
+          headers['Content-Type'] = 'application/json; charset=utf-8';
+          headers['Content-Length'] = String(bodyBuffer.length);
         }
 
         let transport = parsedUrl.protocol === 'https:' ? https : http;
@@ -1652,7 +1785,7 @@ try {
               hostname: targetHost,
               port: targetPort,
               path: requestPath,
-              method: 'GET',
+              method: upperMethod,
               headers,
               agent: false,
               ...(parsedUrl.protocol === 'https:' && extraTlsOptions ? extraTlsOptions : {}),
@@ -1674,7 +1807,7 @@ try {
               hostname: targetHost,
               port: targetPort,
               path: requestPath,
-              method: 'GET',
+              method: upperMethod,
               headers,
               createConnection: () => tunnelSocket,
             };
@@ -1691,7 +1824,7 @@ try {
               hostname: targetHost,
               port: targetPort,
               path: requestPath,
-              method: 'GET',
+              method: upperMethod,
               headers,
               createConnection: () => tunnelSocket,
             };
@@ -1708,7 +1841,7 @@ try {
               hostname: stripIpv6Brackets(proxy.hostname),
               port: proxy.port,
               path: parsedUrl.toString(),
-              method: 'GET',
+              method: upperMethod,
               headers,
               agent: false,
               ...(proxy.protocol === 'https:' && extraTlsOptions ? extraTlsOptions : {}),
@@ -1740,13 +1873,13 @@ try {
           req = transport.request(reqOptions, (res) => {
             const statusCode = res.statusCode || 0;
             const resHeaders = res.headers || {};
+            const tokenScopeHeader = normalizeTokenScopeHeader(resHeaders['x-cfsm-token-scope']);
 
-            // 仅允许同主机安全重定向（如 http -> https），避免向第三方泄露 Bearer Token
-            if (
-              (statusCode === 301 || statusCode === 302 || statusCode === 307 || statusCode === 308) &&
-              resHeaders.location &&
-              redirectCount < MAX_REDIRECTS
-            ) {
+            // 读请求允许 301/302/307/308 同主机安全重定向；写请求仅允许 307/308 保留方法体，禁止跨方法跳转防误写
+            const canFollowRedirect = isReadMethod
+              ? (statusCode === 301 || statusCode === 302 || statusCode === 307 || statusCode === 308)
+              : (statusCode === 307 || statusCode === 308);
+            if (canFollowRedirect && resHeaders.location && redirectCount < MAX_REDIRECTS) {
               res.resume();
               try {
                 const nextUrl = new URL(resHeaders.location, parsedUrl);
@@ -1775,6 +1908,7 @@ try {
                 status: 304,
                 notModified: true,
                 etag: typeof resHeaders.etag === 'string' ? resHeaders.etag : (etag || ''),
+                tokenScopeHeader,
                 body: null,
               });
               return;
@@ -1793,6 +1927,7 @@ try {
                   ok: false,
                   status: statusCode,
                   errorCode: 'HTTP_ERROR',
+                  tokenScopeHeader,
                   message: '服务端响应体超出安全上限（8MB）',
                 });
                 return;
@@ -1806,6 +1941,7 @@ try {
                 ok: false,
                 status: statusCode,
                 errorCode: 'NETWORK_ERROR',
+                tokenScopeHeader,
                 message: `读取响应失败：${scrubCredentialText(err?.message || String(err))}（走线：${currentRouteLabel}）`,
               });
             });
@@ -1824,6 +1960,7 @@ try {
                   ok: false,
                   status: statusCode,
                   errorCode: 'HTTP_ERROR',
+                  tokenScopeHeader,
                   message: `响应解压失败：${decodeErr?.message || String(decodeErr)}`,
                 });
                 return;
@@ -1834,6 +1971,7 @@ try {
                   ok: false,
                   status: statusCode,
                   errorCode: 'WAF_BLOCKED',
+                  tokenScopeHeader,
                   message: '请求被 Cloudflare WAF / Turnstile 或前端页面拦截，请在 WAF 中为 /api/v1/* 放行自定义 User-Agent',
                 });
                 return;
@@ -1848,15 +1986,7 @@ try {
                 }
               }
 
-              if (statusCode === 401 || statusCode === 403) {
-                finish({
-                  ok: false,
-                  status: statusCode,
-                  errorCode: 'AUTH_FAILED',
-                  message: extractApiErrorMessage(parsedJson, statusCode),
-                });
-                return;
-              }
+              const apiErrorCode = String(parsedJson?.error?.code || '').trim();
 
               if (statusCode === 429) {
                 const retryAfter = resHeaders['retry-after'] ? `（请 ${resHeaders['retry-after']} 秒后重试）` : '';
@@ -1864,17 +1994,39 @@ try {
                   ok: false,
                   status: statusCode,
                   errorCode: 'RATE_LIMITED',
+                  apiErrorCode,
+                  tokenScopeHeader,
                   message: `请求过于频繁被限流${retryAfter}`,
                 });
                 return;
               }
 
               if (statusCode < 200 || statusCode >= 300) {
+                const errorCode = classifyHttpErrorCode(statusCode, apiErrorCode);
+                const defaultMsg =
+                  errorCode === 'FORBIDDEN_READONLY' && apiErrorCode === 'insufficient_scope'
+                    ? '当前为只读令牌（scope: read），需要完整读写令牌（scope: full）才能执行此操作'
+                    : extractApiErrorMessage(parsedJson, statusCode);
                 finish({
                   ok: false,
                   status: statusCode,
-                  errorCode: 'HTTP_ERROR',
-                  message: extractApiErrorMessage(parsedJson, statusCode),
+                  errorCode,
+                  apiErrorCode,
+                  tokenScopeHeader,
+                  message: defaultMsg,
+                  body: parsedJson,
+                });
+                return;
+              }
+
+              if (statusCode === 204) {
+                finish({
+                  ok: true,
+                  status: 204,
+                  notModified: false,
+                  etag: typeof resHeaders.etag === 'string' ? resHeaders.etag : '',
+                  tokenScopeHeader,
+                  body: { ok: true, data: {} },
                 });
                 return;
               }
@@ -1884,22 +2036,22 @@ try {
                   ok: false,
                   status: statusCode,
                   errorCode: 'HTTP_ERROR',
+                  tokenScopeHeader,
                   message: '服务端返回了非 JSON 响应',
                 });
                 return;
               }
 
               if (parsedJson.ok === false) {
-                const apiCode = String(parsedJson?.error?.code || '');
-                const errorCode =
-                  apiCode === 'unauthorized' || apiCode === 'invalid_api_token' || apiCode === 'insufficient_scope'
-                    ? 'AUTH_FAILED'
-                    : 'HTTP_ERROR';
+                const errorCode = classifyApiBodyErrorCode(apiErrorCode);
                 finish({
                   ok: false,
                   status: statusCode,
                   errorCode,
+                  apiErrorCode,
+                  tokenScopeHeader,
                   message: extractApiErrorMessage(parsedJson, statusCode),
+                  body: parsedJson,
                 });
                 return;
               }
@@ -1909,6 +2061,7 @@ try {
                 status: statusCode,
                 notModified: false,
                 etag: typeof resHeaders.etag === 'string' ? resHeaders.etag : '',
+                tokenScopeHeader,
                 body: parsedJson,
               });
             });
@@ -1957,6 +2110,9 @@ try {
           });
         });
 
+        if (bodyBuffer) {
+          req.write(bodyBuffer);
+        }
         req.end();
       }
 
@@ -2011,6 +2167,161 @@ try {
     return servers.some((item) => item && typeof item.ddns === 'object' && item.ddns !== null);
   }
 
+  function extractMeTokenMeta(responseBody, scopeHeader) {
+    const data = responseBody && typeof responseBody.data === 'object' && responseBody.data !== null
+      ? responseBody.data
+      : responseBody;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    const rawScope = normalizeTokenScopeHeader(data.scope);
+    const caps = data.capabilities && typeof data.capabilities === 'object' ? data.capabilities : null;
+    const effectiveScope = rawScope || (caps ? (caps.can_mutate ? 'full' : 'read') : null) || scopeHeader;
+    if (!effectiveScope) return null;
+    return buildTokenMeta(effectiveScope, rawScope || caps ? 'me' : 'header', {
+      kind: data.kind ?? null,
+      name: data.name ?? null,
+      tokenPrefix: data.token_prefix ?? data.tokenPrefix ?? null,
+      expiresAt: data.expires_at ?? data.expiresAt ?? null,
+      canRead: caps && caps.can_read !== undefined ? Boolean(caps.can_read) : true,
+      canMutate: caps && caps.can_mutate !== undefined ? Boolean(caps.can_mutate) : effectiveScope === 'full',
+      canManageCredentials: caps && caps.can_manage_credentials !== undefined ? Boolean(caps.can_manage_credentials) : false,
+      detectedAt: Date.now(),
+    });
+  }
+
+  function extractMcpTokenMeta(responseBody) {
+    if (!responseBody || typeof responseBody !== 'object') return null;
+    const result = responseBody.result && typeof responseBody.result === 'object'
+      ? responseBody.result
+      : (responseBody.data && typeof responseBody.data === 'object' ? responseBody.data : null);
+    const tools = Array.isArray(result?.tools) ? result.tools : null;
+    if (!tools) return null;
+    const hasWriteTool = tools.some((tool) => tool && typeof tool.name === 'string' && WRITE_MCP_TOOL_NAMES.has(tool.name));
+    if (hasWriteTool) {
+      return buildTokenMeta('full', 'mcp', {
+        canRead: true,
+        canMutate: true,
+        canManageCredentials: false,
+      });
+    }
+    if (tools.length > 0) {
+      return buildTokenMeta('read', 'mcp', {
+        canRead: true,
+        canMutate: false,
+        canManageCredentials: false,
+      });
+    }
+    return null;
+  }
+
+  function extractAgentCommandResult(responseBody, fallbackMode, fallbackTargetOs) {
+    if (!responseBody) return null;
+    if (typeof responseBody === 'string') {
+      const cmd = responseBody.trim();
+      if (!cmd) return null;
+      return {
+        command: cmd,
+        mode: fallbackMode || 'install',
+        targetOs: fallbackTargetOs || 'linux',
+      };
+    }
+    const data = responseBody.data && typeof responseBody.data === 'object'
+      ? responseBody.data
+      : responseBody;
+    if (typeof data === 'string') {
+      const cmd = data.trim();
+      return cmd ? { command: cmd, mode: fallbackMode || 'install', targetOs: fallbackTargetOs || 'linux' } : null;
+    }
+    if (!data || typeof data !== 'object') return null;
+    const command = String(data.command || data.script || '').trim();
+    if (!command) return null;
+    const warnings = Array.isArray(data.warnings)
+      ? data.warnings.map((w) => String(w || '').trim()).filter(Boolean)
+      : undefined;
+    const autoDiscoveryEnabled =
+      data.auto_discovery_enabled !== undefined
+        ? Boolean(data.auto_discovery_enabled)
+        : (data.autoDiscoveryEnabled !== undefined ? Boolean(data.autoDiscoveryEnabled) : undefined);
+    return {
+      command,
+      mode: String(data.mode || fallbackMode || 'install'),
+      targetOs: String(data.target_os || data.targetOs || fallbackTargetOs || 'linux'),
+      ...(warnings && warnings.length > 0 ? { warnings } : {}),
+      ...(autoDiscoveryEnabled !== undefined ? { autoDiscoveryEnabled } : {}),
+    };
+  }
+
+  function extractDdnsSyncResult(responseBody) {
+    const data = responseBody && typeof responseBody.data === 'object' && responseBody.data !== null
+      ? responseBody.data
+      : (responseBody && typeof responseBody === 'object' ? responseBody : {});
+    const rawItems = Array.isArray(data.results)
+      ? data.results
+      : Array.isArray(data.items)
+        ? data.items
+        : Array.isArray(data)
+          ? data
+          : [];
+    const items = rawItems.map((entry) => {
+      const rec = entry && typeof entry === 'object' ? entry : {};
+      const status = String(rec.status || (rec.error ? 'error' : (rec.changed ? 'updated' : 'ok')));
+      return {
+        server_id: String(rec.server_id ?? rec.serverId ?? ''),
+        ...(rec.server_name ? { server_name: String(rec.server_name) } : {}),
+        status,
+        changed: Boolean(rec.changed || status === 'updated' || status === 'synced'),
+        ...(Array.isArray(rec.domains) ? { domains: rec.domains.map((d) => String(d)) } : {}),
+        ...(rec.ipv4 ? { ipv4: String(rec.ipv4) } : {}),
+        ...(rec.ipv6 ? { ipv6: String(rec.ipv6) } : {}),
+        ...(rec.error ? { error: String(rec.error) } : {}),
+      };
+    });
+    const changedCount = typeof data.changed === 'number'
+      ? data.changed
+      : typeof data.changed_count === 'number'
+        ? data.changed_count
+        : items.filter((item) => item.changed).length;
+    const failedCount = typeof data.failed === 'number'
+      ? data.failed
+      : typeof data.failed_count === 'number'
+        ? data.failed_count
+        : items.filter((item) => item.status === 'error' || item.status === 'failed' || Boolean(item.error)).length;
+    const skippedCount = typeof data.skipped === 'number'
+      ? data.skipped
+      : typeof data.skipped_count === 'number'
+        ? data.skipped_count
+        : items.filter((item) => item.status === 'skipped' || item.status === 'unchanged').length;
+    const syncedCount = typeof data.synced === 'number'
+      ? data.synced
+      : typeof data.total === 'number'
+        ? data.total
+        : items.length;
+    return {
+      syncedCount,
+      changedCount,
+      failedCount,
+      skippedCount,
+      items,
+      raw: data && typeof data === 'object' && !Array.isArray(data) ? data : undefined,
+    };
+  }
+
+  function findSnapshotDdnsForServer(snapshot, serverId) {
+    if (!snapshot || !serverId) return null;
+    if (Array.isArray(snapshot.ddnsItems)) {
+      const found = snapshot.ddnsItems.find((item) => {
+        if (!item || typeof item !== 'object') return false;
+        const sid = item.server_id ?? item.serverId;
+        return sid != null && String(sid).trim() === serverId;
+      });
+      if (found) return found;
+    }
+    if (Array.isArray(snapshot.rawServers)) {
+      const srv = snapshot.rawServers.find((item) => item && String(item.id) === serverId);
+      if (srv && srv.ddns && typeof srv.ddns === 'object') return srv.ddns;
+    }
+    return null;
+  }
+
   function createRuntime(deps = {}) {
     // 宿主可能在 preload 执行后才注入 utools。
     function host() {
@@ -2020,6 +2331,8 @@ try {
 
     const platformName = deps.platform || process.platform;
     const execFileFn = deps.execFile || childProcess.execFile;
+    const execFileSyncFn = deps.execFileSync || childProcess.execFileSync;
+    const readClipboardOverride = typeof deps.readClipboardText === 'function' ? deps.readClipboardText : null;
     const envSource = deps.env !== undefined ? deps.env : process.env;
     const minTimeoutMs = typeof deps.minTimeoutMs === 'number' && deps.minTimeoutMs > 0 ? deps.minTimeoutMs : 2000;
     const overrideTimeoutMs = typeof deps.timeoutMs === 'number' && deps.timeoutMs > 0 ? deps.timeoutMs : undefined;
@@ -2281,6 +2594,11 @@ try {
         nextTimeoutSec = clampInteger(Number(partial.requestTimeoutMs) / 1000, MIN_TIMEOUT_SEC, MAX_TIMEOUT_SEC, current.requestTimeoutSec);
       }
 
+      const credentialsChanged =
+        (hasOwn(partial, 'baseUrl') && nextBaseUrl !== current.baseUrl) ||
+        (hasOwn(partial, 'apiToken') && stripControlChars(partial.apiToken ?? '', 512) !== current.apiToken);
+      const explicitTokenScope = hasOwn(partial, 'tokenScope') || hasOwn(partial, 'tokenMeta');
+
       const merged = normalizeConfigRecord({
         ...current,
         ...partial,
@@ -2289,10 +2607,18 @@ try {
         proxyUrl: nextProxyUrl,
         requestTimeoutSec: nextTimeoutSec,
         requestTimeoutMs: nextTimeoutSec * 1000,
+        ...(credentialsChanged && !explicitTokenScope ? { tokenScope: 'unknown', tokenMeta: null } : {}),
       });
 
       try {
         writeJsonAtomic(getConfigPath(), merged, 0o600);
+        if (credentialsChanged && !explicitTokenScope) {
+          lastTokenMeta = null;
+          lastTokenFingerprint = '';
+        } else if (merged.tokenMeta) {
+          lastTokenMeta = merged.tokenMeta;
+          lastTokenFingerprint = `${merged.baseUrl}\0${merged.apiToken}`;
+        }
         return {
           ok: true,
           config: merged,
@@ -2304,6 +2630,88 @@ try {
           message: `保存配置失败：${err?.message || String(err)}`,
         };
       }
+    }
+
+    let lastTokenMeta = null;
+    let lastTokenFingerprint = '';
+
+    function persistTokenMetaIfChanged(nextMeta, targetBaseUrl, targetToken) {
+      if (!nextMeta) return;
+      const fingerprint = `${targetBaseUrl}\0${targetToken}`;
+      lastTokenMeta = nextMeta;
+      lastTokenFingerprint = fingerprint;
+
+      const current = loadConfig();
+      if (!current.baseUrl || !current.apiToken) return;
+      if (current.baseUrl !== targetBaseUrl || current.apiToken !== targetToken) return;
+
+      const prevMeta = current.tokenMeta || null;
+      const changed =
+        current.tokenScope !== nextMeta.scope ||
+        !prevMeta ||
+        prevMeta.scope !== nextMeta.scope ||
+        prevMeta.source !== nextMeta.source ||
+        prevMeta.name !== nextMeta.name ||
+        prevMeta.expiresAt !== nextMeta.expiresAt;
+
+      if (!changed) return;
+
+      try {
+        writeJsonAtomic(
+          getConfigPath(),
+          {
+            ...current,
+            tokenScope: nextMeta.scope,
+            tokenMeta: nextMeta,
+          },
+          0o600
+        );
+      } catch (_) {
+        // 权限态落盘失败不阻断当前业务请求
+      }
+    }
+
+    function observeTokenScopeHeader(scopeHeader, targetBaseUrl, targetToken, persist = true) {
+      if (!scopeHeader) return null;
+      const fingerprint = `${targetBaseUrl}\0${targetToken}`;
+      let nextMeta;
+      if (
+        lastTokenMeta &&
+        lastTokenFingerprint === fingerprint &&
+        lastTokenMeta.scope === scopeHeader &&
+        lastTokenMeta.source === 'me'
+      ) {
+        nextMeta = {
+          ...lastTokenMeta,
+          detectedAt: Date.now(),
+        };
+      } else {
+        nextMeta = buildTokenMeta(scopeHeader, 'header', {
+          canRead: true,
+          canMutate: scopeHeader === 'full',
+          canManageCredentials: false,
+          detectedAt: Date.now(),
+        });
+      }
+      if (persist) {
+        persistTokenMetaIfChanged(nextMeta, targetBaseUrl, targetToken);
+      }
+      return nextMeta;
+    }
+
+    function applyReadonlyFallback(apiErrorCode, targetBaseUrl, targetToken, persist = true) {
+      const code = String(apiErrorCode || '').trim().toLowerCase();
+      if (code !== 'insufficient_scope') return null;
+      const downgraded = buildTokenMeta('read', 'fallback_403', {
+        canRead: true,
+        canMutate: false,
+        canManageCredentials: false,
+        detectedAt: Date.now(),
+      });
+      if (persist) {
+        persistTokenMetaIfChanged(downgraded, targetBaseUrl, targetToken);
+      }
+      return downgraded;
     }
 
     let backgroundListener;
@@ -2675,6 +3083,13 @@ try {
         extraTlsOptions,
       });
 
+      const observedTokenMeta = observeTokenScopeHeader(
+        serversRes.tokenScopeHeader,
+        baseUrl,
+        config.apiToken,
+        true
+      );
+
       if (!serversRes.ok) {
         return {
           ok: false,
@@ -2685,6 +3100,7 @@ try {
           httpStatus: serversRes.status || undefined,
           message: serversRes.message,
           routeLabel: serversRes.routeLabel,
+          ...(observedTokenMeta ? { tokenMeta: observedTokenMeta } : {}),
           warnings: [],
         };
       }
@@ -2708,6 +3124,7 @@ try {
           snapshot: updatedSnapshot,
           latencyMs: Date.now() - startedAt,
           routeLabel: serversRes.routeLabel,
+          ...(observedTokenMeta ? { tokenMeta: observedTokenMeta } : {}),
           warnings: [],
         };
       }
@@ -2800,8 +3217,758 @@ try {
         snapshot,
         latencyMs: Date.now() - startedAt,
         routeLabel: serversRes.routeLabel,
+        ...(observedTokenMeta ? { tokenMeta: observedTokenMeta } : {}),
         warnings,
       };
+    }
+
+    function resolveCandidateRequestContext(input) {
+      const current = loadConfig();
+      const src = input && typeof input === 'object' ? input : {};
+      const rawUrl = hasOwn(src, 'baseUrl') && src.baseUrl !== undefined
+        ? stripControlChars(src.baseUrl, 512)
+        : current.baseUrl;
+      const token = hasOwn(src, 'apiToken') && src.apiToken !== undefined
+        ? stripControlChars(src.apiToken, 512)
+        : current.apiToken;
+
+      if (!rawUrl || !token) {
+        return {
+          ok: false,
+          code: 'CONFIG_MISSING',
+          message: '请先配置面板地址与 API Token',
+        };
+      }
+
+      const urlCheck = validateBaseUrl(rawUrl);
+      if (!urlCheck.ok || !urlCheck.value) {
+        return {
+          ok: false,
+          code: 'INVALID_URL',
+          message: urlCheck.message || '面板地址格式无效',
+        };
+      }
+
+      const proxyMode = hasOwn(src, 'proxyMode') && src.proxyMode !== undefined
+        ? src.proxyMode
+        : current.proxyMode;
+      if (!ALLOWED_PROXY_MODES.has(proxyMode)) {
+        return {
+          ok: false,
+          code: 'INVALID_CONFIG',
+          message: '代理模式仅支持 system、direct 或 custom',
+        };
+      }
+
+      const rawProxyUrl = hasOwn(src, 'proxyUrl') && src.proxyUrl !== undefined
+        ? src.proxyUrl
+        : current.proxyUrl;
+      const proxyCheck = validateProxyUrl(rawProxyUrl);
+      if (!proxyCheck.ok) {
+        return {
+          ok: false,
+          code: proxyCheck.errorCode || 'INVALID_PROXY',
+          message: proxyCheck.message || '代理地址格式无效',
+        };
+      }
+      if (proxyMode === 'custom' && !proxyCheck.value) {
+        return {
+          ok: false,
+          code: 'INVALID_PROXY',
+          message: '自定义代理模式下必须填写代理地址（支持 http/https/socks5）',
+        };
+      }
+
+      const userAgent =
+        hasOwn(src, 'customUserAgent') && src.customUserAgent !== undefined
+          ? (stripControlChars(src.customUserAgent, 160) || DEFAULT_USER_AGENT)
+          : (current.customUserAgent || DEFAULT_USER_AGENT);
+
+      let timeoutMs;
+      if (overrideTimeoutMs !== undefined) {
+        timeoutMs = overrideTimeoutMs;
+      } else if (
+        hasOwn(src, 'requestTimeoutSec') &&
+        src.requestTimeoutSec !== undefined &&
+        src.requestTimeoutSec !== null &&
+        src.requestTimeoutSec !== ''
+      ) {
+        timeoutMs = clampInteger(src.requestTimeoutSec, MIN_TIMEOUT_SEC, MAX_TIMEOUT_SEC, DEFAULT_TIMEOUT_SEC) * 1000;
+      } else if (
+        hasOwn(src, 'requestTimeoutMs') &&
+        src.requestTimeoutMs !== undefined &&
+        src.requestTimeoutMs !== null &&
+        src.requestTimeoutMs !== ''
+      ) {
+        timeoutMs = clampInteger(src.requestTimeoutMs, minTimeoutMs, MAX_TIMEOUT_SEC * 1000, DEFAULT_CONFIG.requestTimeoutMs);
+      } else {
+        timeoutMs = current.requestTimeoutSec * 1000;
+      }
+
+      return {
+        ok: true,
+        baseUrl: urlCheck.value,
+        token,
+        userAgent,
+        proxyMode,
+        proxyUrl: proxyCheck.value,
+        timeoutMs,
+      };
+    }
+
+    async function probeTokenMetaInternal({
+      baseUrl,
+      token,
+      userAgent,
+      timeoutMs,
+      resolveRoute,
+      controller,
+      headerScopeHint = null,
+      persistIfMatchesSaved = true,
+    }) {
+      const startedAt = Date.now();
+      const meRes = await performHttpJsonRequest({
+        url: `${baseUrl}/api/v1/me`,
+        method: 'GET',
+        token,
+        userAgent,
+        timeoutMs,
+        minTimeoutMs,
+        resolveRoute,
+        controller,
+        cancelMessage: '已取消权限探测',
+        extraTlsOptions,
+      });
+
+      const effectiveHeaderScope = meRes.tokenScopeHeader || headerScopeHint || null;
+
+      if (meRes.ok) {
+        const parsedMe = extractMeTokenMeta(meRes.body, effectiveHeaderScope);
+        if (parsedMe) {
+          if (persistIfMatchesSaved) {
+            persistTokenMetaIfChanged(parsedMe, baseUrl, token);
+          }
+          return {
+            ok: true,
+            data: parsedMe,
+            httpStatus: meRes.status,
+            latencyMs: Date.now() - startedAt,
+            routeLabel: meRes.routeLabel,
+            tokenMeta: parsedMe,
+          };
+        }
+      }
+
+      if (
+        !meRes.ok &&
+        (meRes.errorCode === 'AUTH_FAILED' ||
+          meRes.errorCode === 'WAF_BLOCKED' ||
+          meRes.errorCode === 'TIMEOUT' ||
+          meRes.errorCode === 'CANCELLED' ||
+          meRes.errorCode === 'NETWORK_ERROR')
+      ) {
+        if (headerScopeHint && meRes.errorCode !== 'CANCELLED') {
+          const fromHeader = buildTokenMeta(headerScopeHint, 'header', {
+            canRead: true,
+            canMutate: headerScopeHint === 'full',
+            canManageCredentials: false,
+          });
+          if (persistIfMatchesSaved) {
+            persistTokenMetaIfChanged(fromHeader, baseUrl, token);
+          }
+          return {
+            ok: true,
+            data: fromHeader,
+            httpStatus: meRes.status || undefined,
+            latencyMs: Date.now() - startedAt,
+            routeLabel: meRes.routeLabel,
+            tokenMeta: fromHeader,
+          };
+        }
+        return {
+          ok: false,
+          code: meRes.errorCode,
+          errorCode: meRes.errorCode,
+          httpStatus: meRes.status || undefined,
+          message: meRes.message,
+          latencyMs: Date.now() - startedAt,
+          routeLabel: meRes.routeLabel,
+        };
+      }
+
+      // 已有响应头 X-CFSM-Token-Scope 时，/api/v1/me 404/不可用直接以响应头为准，绝不再打 /mcp
+      if (effectiveHeaderScope) {
+        const fromHeader = buildTokenMeta(effectiveHeaderScope, 'header', {
+          canRead: true,
+          canMutate: effectiveHeaderScope === 'full',
+          canManageCredentials: false,
+        });
+        if (persistIfMatchesSaved) {
+          persistTokenMetaIfChanged(fromHeader, baseUrl, token);
+        }
+        return {
+          ok: true,
+          data: fromHeader,
+          httpStatus: meRes.status || undefined,
+          latencyMs: Date.now() - startedAt,
+          routeLabel: meRes.routeLabel,
+          tokenMeta: fromHeader,
+        };
+      }
+
+      // 旧版 CFSM 无 /api/v1/me 且无响应头：降级发一次零副作用 POST /mcp tools/list
+      if (meRes.status === 404 || meRes.ok) {
+        const mcpRes = await performHttpJsonRequest({
+          url: `${baseUrl}/mcp`,
+          method: 'POST',
+          body: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+          token,
+          userAgent,
+          timeoutMs,
+          minTimeoutMs,
+          resolveRoute,
+          controller,
+          cancelMessage: '已取消权限探测',
+          extraTlsOptions,
+        });
+
+        if (mcpRes.errorCode === 'CANCELLED') {
+          return {
+            ok: false,
+            code: 'CANCELLED',
+            errorCode: 'CANCELLED',
+            message: mcpRes.message,
+            latencyMs: Date.now() - startedAt,
+            routeLabel: mcpRes.routeLabel,
+          };
+        }
+
+        if (mcpRes.ok) {
+          const mcpMeta = extractMcpTokenMeta(mcpRes.body);
+          if (mcpMeta) {
+            if (persistIfMatchesSaved) {
+              persistTokenMetaIfChanged(mcpMeta, baseUrl, token);
+            }
+            return {
+              ok: true,
+              data: mcpMeta,
+              httpStatus: mcpRes.status,
+              latencyMs: Date.now() - startedAt,
+              routeLabel: mcpRes.routeLabel,
+              tokenMeta: mcpMeta,
+            };
+          }
+        }
+      }
+
+      const unknownMeta = buildTokenMeta('unknown', 'unknown', {
+        canRead: true,
+        canMutate: false,
+        canManageCredentials: false,
+      });
+      if (persistIfMatchesSaved) {
+        persistTokenMetaIfChanged(unknownMeta, baseUrl, token);
+      }
+      return {
+        ok: true,
+        data: unknownMeta,
+        httpStatus: meRes.status || undefined,
+        latencyMs: Date.now() - startedAt,
+        routeLabel: meRes.routeLabel,
+        tokenMeta: unknownMeta,
+      };
+    }
+
+    async function probeTokenMeta(input) {
+      const ctx = resolveCandidateRequestContext(input);
+      if (!ctx.ok) {
+        return {
+          ok: false,
+          code: ctx.code,
+          errorCode: ctx.code,
+          message: ctx.message,
+        };
+      }
+      const resolveRoute = createRouteResolver(ctx.proxyMode, ctx.proxyUrl, false);
+      return probeTokenMetaInternal({
+        baseUrl: ctx.baseUrl,
+        token: ctx.token,
+        userAgent: ctx.userAgent,
+        timeoutMs: ctx.timeoutMs,
+        resolveRoute,
+        controller: null,
+        headerScopeHint: null,
+        persistIfMatchesSaved: true,
+      });
+    }
+
+    async function executeAuthedApiCall({ method, pathSuffix, body, cancelMessage }) {
+      const ctx = resolveCandidateRequestContext(null);
+      if (!ctx.ok) {
+        return {
+          ok: false,
+          code: ctx.code,
+          errorCode: ctx.code,
+          message: ctx.message,
+        };
+      }
+
+      const resolveRoute = createRouteResolver(ctx.proxyMode, ctx.proxyUrl, false);
+      const res = await performHttpJsonRequest({
+        url: `${ctx.baseUrl}${pathSuffix}`,
+        method,
+        body,
+        token: ctx.token,
+        userAgent: ctx.userAgent,
+        timeoutMs: ctx.timeoutMs,
+        minTimeoutMs,
+        resolveRoute,
+        cancelMessage: cancelMessage || '已取消请求',
+        extraTlsOptions,
+      });
+
+      let tokenMeta = observeTokenScopeHeader(res.tokenScopeHeader, ctx.baseUrl, ctx.token, true);
+
+      if (!res.ok) {
+        if (res.errorCode === 'FORBIDDEN_READONLY') {
+          const downgraded = applyReadonlyFallback(res.apiErrorCode, ctx.baseUrl, ctx.token, true);
+          if (downgraded) tokenMeta = downgraded;
+        }
+        return {
+          ok: false,
+          code: res.errorCode || 'HTTP_ERROR',
+          errorCode: res.errorCode || 'HTTP_ERROR',
+          httpStatus: res.status || undefined,
+          message: res.message || '请求失败',
+          latencyMs: res.elapsedMs,
+          routeLabel: res.routeLabel,
+          ...(tokenMeta ? { tokenMeta } : {}),
+        };
+      }
+
+      return {
+        ok: true,
+        status: res.status,
+        body: res.body,
+        latencyMs: res.elapsedMs,
+        routeLabel: res.routeLabel,
+        tokenMeta,
+      };
+    }
+
+    function validationFailure(message) {
+      return {
+        ok: false,
+        code: 'VALIDATION_ERROR',
+        errorCode: 'VALIDATION_ERROR',
+        message,
+      };
+    }
+
+    async function getServerDetail(serverId) {
+      const cleanId = stripControlChars(serverId ?? '', 128);
+      if (!cleanId) return validationFailure('节点 ID 不能为空');
+
+      const res = await executeAuthedApiCall({
+        method: 'GET',
+        pathSuffix: `/api/v1/servers/${encodeURIComponent(cleanId)}?include_ddns=true`,
+        cancelMessage: '已取消获取节点详情',
+      });
+      if (!res.ok) return res;
+
+      const root = res.body && typeof res.body.data === 'object' && res.body.data !== null
+        ? res.body.data
+        : res.body;
+      const serverObj = root && typeof root.server === 'object' && root.server !== null
+        ? root.server
+        : (root && typeof root === 'object' ? root : {});
+      const assetMeta =
+        (root && typeof root.asset_meta === 'object' ? root.asset_meta : null) ||
+        (serverObj && typeof serverObj.asset_meta === 'object' ? serverObj.asset_meta : null);
+      const probeHealth =
+        (root && typeof root.probe_health === 'object' ? root.probe_health : null) ||
+        (serverObj && typeof serverObj.probe_health === 'object' ? serverObj.probe_health : null);
+      const inlineDdns =
+        (root && root.ddns && typeof root.ddns === 'object' ? root.ddns : null) ||
+        (serverObj && serverObj.ddns && typeof serverObj.ddns === 'object' ? serverObj.ddns : null);
+
+      let ddns = inlineDdns;
+      let ddnsSource = inlineDdns ? 'server_detail' : 'none';
+      if (!ddns) {
+        const fallbackDdns = findSnapshotDdnsForServer(loadSnapshot(), cleanId);
+        if (fallbackDdns) {
+          ddns = fallbackDdns;
+          ddnsSource = 'snapshot_fallback';
+        }
+      }
+
+      return {
+        ok: true,
+        data: {
+          server: serverObj,
+          asset_meta: assetMeta || null,
+          ddns: ddns || null,
+          probe_health: probeHealth || null,
+          ddnsSource,
+        },
+        httpStatus: res.status,
+        latencyMs: res.latencyMs,
+        routeLabel: res.routeLabel,
+        ...(res.tokenMeta ? { tokenMeta: res.tokenMeta } : {}),
+      };
+    }
+
+    async function createServer(payload) {
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return validationFailure('新增节点参数必须是对象');
+      }
+      const cleanName = stripControlChars(payload.name ?? '', 100);
+      if (!cleanName) {
+        return validationFailure('节点名称不能为空');
+      }
+
+      const body = {
+        ...payload,
+        name: cleanName,
+        include_install_command: payload.include_install_command !== false,
+      };
+      const res = await executeAuthedApiCall({
+        method: 'POST',
+        pathSuffix: '/api/v1/servers',
+        body,
+        cancelMessage: '已取消新增节点',
+      });
+      if (!res.ok) return res;
+
+      const root = res.body && typeof res.body.data === 'object' && res.body.data !== null
+        ? res.body.data
+        : res.body;
+      const serverObj = root && typeof root.server === 'object' && root.server !== null
+        ? root.server
+        : (root && typeof root === 'object' ? root : {});
+      const rawInstallCmd = root ? (root.install_command ?? root.installCommand ?? null) : null;
+      const fallbackOs = payload.install_options?.target_os || 'linux';
+      const installCommand = extractAgentCommandResult(rawInstallCmd, 'install', fallbackOs);
+
+      return {
+        ok: true,
+        data: {
+          server: serverObj,
+          installCommand,
+        },
+        httpStatus: res.status,
+        latencyMs: res.latencyMs,
+        routeLabel: res.routeLabel,
+        ...(res.tokenMeta ? { tokenMeta: res.tokenMeta } : {}),
+      };
+    }
+
+    async function updateServer(serverId, patch) {
+      const cleanId = stripControlChars(serverId ?? '', 128);
+      if (!cleanId) return validationFailure('节点 ID 不能为空');
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch) || Object.keys(patch).length === 0) {
+        return validationFailure('编辑字段不能为空');
+      }
+
+      const res = await executeAuthedApiCall({
+        method: 'PATCH',
+        pathSuffix: `/api/v1/servers/${encodeURIComponent(cleanId)}`,
+        body: patch,
+        cancelMessage: '已取消保存节点修改',
+      });
+      if (!res.ok) return res;
+
+      const root = res.body && typeof res.body.data === 'object' && res.body.data !== null
+        ? res.body.data
+        : res.body;
+      const serverObj = root && typeof root.server === 'object' && root.server !== null
+        ? root.server
+        : (root && typeof root === 'object' ? root : {});
+
+      return {
+        ok: true,
+        data: { server: serverObj },
+        httpStatus: res.status,
+        latencyMs: res.latencyMs,
+        routeLabel: res.routeLabel,
+        ...(res.tokenMeta ? { tokenMeta: res.tokenMeta } : {}),
+      };
+    }
+
+    async function deleteServer(serverId, confirm) {
+      if (confirm !== true) {
+        return validationFailure('删除节点必须显式确认（confirm === true）');
+      }
+      const cleanId = stripControlChars(serverId ?? '', 128);
+      if (!cleanId) return validationFailure('节点 ID 不能为空');
+
+      const res = await executeAuthedApiCall({
+        method: 'DELETE',
+        pathSuffix: `/api/v1/servers/${encodeURIComponent(cleanId)}?confirm=true`,
+        cancelMessage: '已取消删除节点',
+      });
+      if (!res.ok) return res;
+
+      return {
+        ok: true,
+        data: { deletedId: cleanId },
+        httpStatus: res.status,
+        latencyMs: res.latencyMs,
+        routeLabel: res.routeLabel,
+        ...(res.tokenMeta ? { tokenMeta: res.tokenMeta } : {}),
+      };
+    }
+
+    async function reorderServers(orderedIds) {
+      if (!Array.isArray(orderedIds) || orderedIds.length === 0) {
+        return validationFailure('排序节点 ID 列表不能为空');
+      }
+      const cleanIds = [];
+      const seen = new Set();
+      for (const rawId of orderedIds) {
+        const cleanId = stripControlChars(rawId ?? '', 128);
+        if (!cleanId) return validationFailure('排序列表中存在空节点 ID');
+        if (!seen.has(cleanId)) {
+          seen.add(cleanId);
+          cleanIds.push(cleanId);
+        }
+      }
+
+      const res = await executeAuthedApiCall({
+        method: 'PUT',
+        pathSuffix: '/api/v1/servers/order',
+        body: { ids: cleanIds },
+        cancelMessage: '已取消保存节点排序',
+      });
+      if (!res.ok) return res;
+
+      return {
+        ok: true,
+        data: { orderedIds: cleanIds },
+        httpStatus: res.status,
+        latencyMs: res.latencyMs,
+        routeLabel: res.routeLabel,
+        ...(res.tokenMeta ? { tokenMeta: res.tokenMeta } : {}),
+      };
+    }
+
+    async function getAgentCommand(serverId, options) {
+      const cleanId = stripControlChars(serverId ?? '', 128);
+      if (!cleanId) return validationFailure('节点 ID 不能为空');
+      if (!options || typeof options !== 'object') {
+        return validationFailure('探针命令参数不能为空');
+      }
+      const mode = String(options.mode || '').trim();
+      const targetOs = String(options.target_os || '').trim();
+      if (!ALLOWED_AGENT_MODES.has(mode)) {
+        return validationFailure('探针命令 mode 仅支持 install 或 uninstall');
+      }
+      if (!ALLOWED_TARGET_OS.has(targetOs)) {
+        return validationFailure('目标系统 target_os 仅支持 linux、docker、windows 或 mac');
+      }
+
+      const res = await executeAuthedApiCall({
+        method: 'POST',
+        pathSuffix: `/api/v1/servers/${encodeURIComponent(cleanId)}/agent-command`,
+        body: { ...options, mode, target_os: targetOs },
+        cancelMessage: '已取消生成探针命令',
+      });
+      if (!res.ok) return res;
+
+      const cmd = extractAgentCommandResult(res.body, mode, targetOs);
+      if (!cmd) {
+        return {
+          ok: false,
+          code: 'HTTP_ERROR',
+          errorCode: 'HTTP_ERROR',
+          httpStatus: res.status,
+          message: '服务端未返回有效的探针命令',
+          latencyMs: res.latencyMs,
+          routeLabel: res.routeLabel,
+        };
+      }
+
+      return {
+        ok: true,
+        data: cmd,
+        httpStatus: res.status,
+        latencyMs: res.latencyMs,
+        routeLabel: res.routeLabel,
+        ...(res.tokenMeta ? { tokenMeta: res.tokenMeta } : {}),
+      };
+    }
+
+    async function getAutoDiscoveryCommand(options) {
+      if (!options || typeof options !== 'object') {
+        return validationFailure('自动发现命令参数不能为空');
+      }
+      const targetOs = String(options.target_os || '').trim();
+      if (!ALLOWED_TARGET_OS.has(targetOs)) {
+        return validationFailure('目标系统 target_os 仅支持 linux、docker、windows 或 mac');
+      }
+
+      const res = await executeAuthedApiCall({
+        method: 'POST',
+        pathSuffix: '/api/v1/agent-command/auto-discovery',
+        body: { ...options, target_os: targetOs },
+        cancelMessage: '已取消生成自动发现命令',
+      });
+      if (!res.ok) return res;
+
+      const cmd = extractAgentCommandResult(res.body, 'install', targetOs);
+      if (!cmd) {
+        return {
+          ok: false,
+          code: 'HTTP_ERROR',
+          errorCode: 'HTTP_ERROR',
+          httpStatus: res.status,
+          message: '服务端未返回有效的自动发现命令',
+          latencyMs: res.latencyMs,
+          routeLabel: res.routeLabel,
+        };
+      }
+
+      return {
+        ok: true,
+        data: cmd,
+        httpStatus: res.status,
+        latencyMs: res.latencyMs,
+        routeLabel: res.routeLabel,
+        ...(res.tokenMeta ? { tokenMeta: res.tokenMeta } : {}),
+      };
+    }
+
+    async function updateServerDdns(serverId, payload) {
+      const cleanId = stripControlChars(serverId ?? '', 128);
+      if (!cleanId) return validationFailure('节点 ID 不能为空');
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return validationFailure('DDNS 配置参数必须是对象');
+      }
+
+      const enabled = Boolean(payload.enabled);
+      const domains = Array.isArray(payload.domains)
+        ? payload.domains.map((d) => stripControlChars(d, 253).toLowerCase()).filter(Boolean)
+        : [];
+      if (domains.length > 20) {
+        return validationFailure('单机最多支持绑定 20 个 DDNS 域名');
+      }
+      if (enabled && domains.length === 0) {
+        return validationFailure('启用 DDNS 时至少需要 1 个有效域名');
+      }
+      const recordTypes = String(payload.record_types || 'both').trim();
+      if (!ALLOWED_DDNS_RECORD_TYPES.has(recordTypes)) {
+        return validationFailure('DDNS 记录类型仅支持 A、AAAA 或 both');
+      }
+      const proxied = Boolean(payload.proxied);
+      const ttl = proxied ? 1 : Number(payload.ttl ?? 1);
+      if (!proxied && (!Number.isInteger(ttl) || (ttl !== 1 && (ttl < 60 || ttl > 86400)))) {
+        return validationFailure('TTL 必须为 1（自动）或 60..86400 之间的整数');
+      }
+
+      const body = {
+        enabled,
+        domains,
+        domain: domains.join(','),
+        record_types: recordTypes,
+        proxied,
+        ttl,
+        ...(payload.zone_id ? { zone_id: stripControlChars(payload.zone_id, 64) } : {}),
+      };
+
+      const res = await executeAuthedApiCall({
+        method: 'PUT',
+        pathSuffix: `/api/v1/servers/${encodeURIComponent(cleanId)}/ddns`,
+        body,
+        cancelMessage: '已取消保存 DDNS 配置',
+      });
+      if (!res.ok) return res;
+
+      const root = res.body && typeof res.body.data === 'object' && res.body.data !== null
+        ? res.body.data
+        : res.body;
+      const ddnsObj = root && typeof root.ddns === 'object' && root.ddns !== null
+        ? root.ddns
+        : (root && typeof root === 'object' ? root : body);
+
+      return {
+        ok: true,
+        data: { ddns: ddnsObj },
+        httpStatus: res.status,
+        latencyMs: res.latencyMs,
+        routeLabel: res.routeLabel,
+        ...(res.tokenMeta ? { tokenMeta: res.tokenMeta } : {}),
+      };
+    }
+
+    async function syncDdns(payload) {
+      const src = payload && typeof payload === 'object' ? payload : {};
+      const body = {};
+      if (src.serverId !== undefined && src.serverId !== null && String(src.serverId).trim()) {
+        body.server_id = stripControlChars(src.serverId, 128);
+      }
+      if (src.force !== undefined) {
+        body.force = Boolean(src.force);
+      }
+
+      const res = await executeAuthedApiCall({
+        method: 'POST',
+        pathSuffix: '/api/v1/ddns/sync',
+        body,
+        cancelMessage: '已取消 DDNS 同步',
+      });
+      if (!res.ok) return res;
+
+      return {
+        ok: true,
+        data: extractDdnsSyncResult(res.body),
+        httpStatus: res.status,
+        latencyMs: res.latencyMs,
+        routeLabel: res.routeLabel,
+        ...(res.tokenMeta ? { tokenMeta: res.tokenMeta } : {}),
+      };
+    }
+
+    function readClipboardText() {
+      if (readClipboardOverride) {
+        try {
+          return String(readClipboardOverride() ?? '').slice(0, MAX_CLIPBOARD_LENGTH);
+        } catch (_) {
+          return '';
+        }
+      }
+      const fromHost = callHost(host(), 'getClipboardText', null);
+      if (typeof fromHost === 'string') {
+        return fromHost.slice(0, MAX_CLIPBOARD_LENGTH);
+      }
+      const execOpts = { shell: false, timeout: CLIPBOARD_EXEC_TIMEOUT_MS, encoding: 'utf8' };
+      try {
+        if (platformName === 'darwin') {
+          return String(execFileSyncFn('pbpaste', [], execOpts) ?? '').slice(0, MAX_CLIPBOARD_LENGTH);
+        }
+        if (platformName === 'win32') {
+          const psArgs = ['-NoProfile', '-NonInteractive', '-Command', 'Get-Clipboard'];
+          return String(execFileSyncFn('powershell.exe', psArgs, execOpts) ?? '')
+            .replace(/\r?\n$/, '')
+            .slice(0, MAX_CLIPBOARD_LENGTH);
+        }
+        if (platformName === 'linux') {
+          const candidates = [
+            ['xclip', ['-o', '-selection', 'clipboard']],
+            ['xsel', ['-ob']],
+            ['wl-paste', ['-n']],
+          ];
+          for (const [cmd, args] of candidates) {
+            try {
+              return String(execFileSyncFn(cmd, args, execOpts) ?? '').slice(0, MAX_CLIPBOARD_LENGTH);
+            } catch (_) {
+              // 依次回退其他 Linux 剪贴板工具
+            }
+          }
+        }
+      } catch (_) {
+        // 剪贴板不可用时安全返回空字符串
+      }
+      return '';
     }
 
     function cancelTestConnection() {
@@ -2952,14 +4119,57 @@ try {
         const serverCount = parsed.servers.length;
         const onlineCount = parsed.servers.filter((item) => Boolean(item && item.is_online)).length;
 
+        let tokenMeta = null;
+        const elapsed = Date.now() - startedAt;
+        const remainingTimeout = Math.max(minTimeoutMs, candidateTimeoutMs - elapsed);
+        if (!controller.isCancelled()) {
+          const probeRes = await probeTokenMetaInternal({
+            baseUrl: urlCheck.value,
+            token,
+            userAgent: customUa,
+            timeoutMs: remainingTimeout,
+            resolveRoute,
+            controller,
+            headerScopeHint: res.tokenScopeHeader || null,
+            persistIfMatchesSaved: false,
+          });
+          if (!probeRes.ok && probeRes.code === 'CANCELLED') {
+            return {
+              ok: false,
+              latencyMs: Date.now() - startedAt,
+              serverCount: 0,
+              onlineCount: 0,
+              errorCode: 'CANCELLED',
+              message: '已取消连接测试',
+              routeLabel: res.routeLabel,
+            };
+          }
+          if (probeRes.ok && probeRes.data) {
+            tokenMeta = probeRes.data;
+          } else if (res.tokenScopeHeader) {
+            tokenMeta = buildTokenMeta(res.tokenScopeHeader, 'header', {
+              canRead: true,
+              canMutate: res.tokenScopeHeader === 'full',
+              canManageCredentials: false,
+            });
+          } else {
+            tokenMeta = buildTokenMeta('unknown', 'unknown', {
+              canRead: true,
+              canMutate: false,
+              canManageCredentials: false,
+            });
+          }
+        }
+
         return {
           ok: true,
-          latencyMs,
+          latencyMs: Date.now() - startedAt,
           serverCount,
           onlineCount,
           errorCode: null,
           message: `连接成功，共发现 ${serverCount} 台服务器（在线 ${onlineCount} 台）`,
           routeLabel: res.routeLabel,
+          tokenMeta,
         };
       } finally {
         if (activeTestController === controller) {
@@ -3078,8 +4288,19 @@ try {
       testConnection,
       cancelTestConnection,
       copyText,
+      readClipboardText,
       openExternal,
       openSshTerminal,
+      probeTokenMeta,
+      getServerDetail,
+      createServer,
+      updateServer,
+      deleteServer,
+      reorderServers,
+      getAgentCommand,
+      getAutoDiscoveryCommand,
+      updateServerDdns,
+      syncDdns,
     });
     return { bridge, mainPush, selectMain };
   }

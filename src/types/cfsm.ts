@@ -13,6 +13,10 @@ export type BridgeErrorCode =
   | 'INVALID_CONFIG'
   | 'INVALID_PROXY'
   | 'AUTH_FAILED'
+  | 'FORBIDDEN_READONLY'
+  | 'VALIDATION_ERROR'
+  | 'CONFLICT'
+  | 'NOT_FOUND'
   | 'WAF_BLOCKED'
   | 'RATE_LIMITED'
   | 'HTTP_ERROR'
@@ -22,6 +26,49 @@ export type BridgeErrorCode =
   | 'STORAGE_ERROR'
   | 'INVALID_SSH_TARGET'
   | 'UNAVAILABLE';
+
+export type TokenScope = 'read' | 'full' | 'unknown';
+export type TokenMetaSource = 'header' | 'me' | 'mcp' | 'fallback_403' | 'unknown';
+
+export interface TokenMeta {
+  scope: TokenScope;
+  source: TokenMetaSource;
+  kind?: string | null;
+  name?: string | null;
+  tokenPrefix?: string | null;
+  expiresAt?: string | null;
+  canRead: boolean;
+  canMutate: boolean;
+  canManageCredentials: boolean;
+  detectedAt: number;
+}
+
+export interface BridgeSuccess<T> {
+  ok: true;
+  data: T;
+  httpStatus?: number;
+  latencyMs?: number;
+  routeLabel?: string;
+  tokenMeta?: TokenMeta | null;
+  warnings?: string[];
+}
+
+export interface BridgeFailure {
+  ok: false;
+  code: BridgeErrorCode;
+  errorCode?: BridgeErrorCode;
+  httpStatus?: number;
+  message: string;
+  latencyMs?: number;
+  routeLabel?: string;
+  tokenMeta?: TokenMeta | null;
+  details?: unknown;
+}
+
+export type BridgeResult<T> = BridgeSuccess<T> | BridgeFailure;
+
+export type RawCfsmServer = Record<string, unknown>;
+export type RawDdnsItem = Record<string, unknown>;
 
 export type ProxyMode = 'system' | 'direct' | 'custom';
 export type SystemProxySource = 'env' | 'macos-scutil' | 'windows-reg' | 'none';
@@ -61,6 +108,23 @@ export type SortKey =
 
 export type TrafficCalcType = 'total' | 'dl' | 'ul' | 'max';
 export type TrafficOverageAction = 'none' | 'throttle' | 'shutdown';
+export type BillingCycle =
+  | 'month'
+  | 'quarter'
+  | 'half_year'
+  | 'year'
+  | 'two_years'
+  | 'three_years'
+  | 'four_years'
+  | 'five_years';
+export type ConnectionMode = 'auto' | 'http';
+export type PingMode = 'tcp' | 'icmp';
+export type CollectInterval = 0 | 1 | 2 | 5 | 10;
+export type ReportInterval = 30 | 60 | 120 | 180;
+export type WssReportInterval = 1 | 2 | 3 | 4 | 5;
+export type AgentTargetOs = 'linux' | 'docker' | 'windows' | 'mac';
+export type AgentInstallMode = 'current-user' | 'cfsm-user';
+export type DdnsRecordTypes = 'A' | 'AAAA' | 'both';
 export type PingLevel = 'disabled' | 'unknown' | 'good' | 'fair' | 'poor' | 'timeout';
 
 export interface ThreeNetProbeSlot {
@@ -209,6 +273,9 @@ export interface PluginConfig {
   showHiddenServers: boolean;
   preferredIpVersion: 'v4' | 'v6';
   compactCards: boolean;
+  tokenScope?: TokenScope;
+  tokenMeta?: TokenMeta | null;
+  dangerUndoDelaySec?: number;
 }
 
 export interface CachedSnapshot {
@@ -242,6 +309,7 @@ export interface FetchSnapshotResult {
   httpStatus?: number;
   message?: string;
   routeLabel?: string;
+  tokenMeta?: TokenMeta | null;
   warnings: string[];
 }
 
@@ -264,6 +332,174 @@ export interface TestConnectionResult {
   httpStatus?: number;
   message: string;
   routeLabel?: string;
+  tokenMeta?: TokenMeta | null;
+}
+
+export interface AssetMetaPatch {
+  provider?: string | null;
+  instance_id?: string | null;
+  purpose?: string | null;
+  ssh_alias?: string | null;
+  ssh_host?: string | null;
+  ssh_port?: number | null;
+  ssh_user?: string | null;
+  panel_url?: string | null;
+  renewal_url?: string | null;
+  extra?: Record<string, unknown> | null;
+  replace_extra?: boolean;
+}
+
+export interface ServerInstallOptions {
+  target_os?: AgentTargetOs;
+  install_mode?: AgentInstallMode;
+  gh_proxy?: string;
+  version?: string;
+  auto_update?: boolean;
+  instance?: string;
+  host?: string;
+}
+
+export interface ServerCreatePayload {
+  name: string;
+  server_group?: string;
+  region?: string;
+  tags?: string | string[];
+  note?: string;
+  is_hidden?: boolean | 0 | 1 | '0' | '1';
+  offline_notify_disabled?: boolean | 0 | 1 | '0' | '1';
+  price?: string | number | null;
+  billing_cycle?: BillingCycle | string | null;
+  auto_renewal?: boolean | 0 | 1 | '0' | '1';
+  currency?: string | null;
+  expire_date?: string | null;
+  traffic_limit?: string | number | null;
+  traffic_calc_type?: TrafficCalcType;
+  traffic_alert_percent?: number | null;
+  traffic_overage_action?: TrafficOverageAction;
+  traffic_throttle_kbps?: number | null;
+  reset_day?: number;
+  asset_meta?: AssetMetaPatch;
+  include_install_command?: boolean;
+  install_options?: ServerInstallOptions;
+}
+
+export interface ServerPatchPayload {
+  name?: string;
+  server_group?: string;
+  region?: string;
+  tags?: string | string[];
+  add_tags?: string[];
+  remove_tags?: string[];
+  note?: string;
+  is_hidden?: boolean | 0 | 1 | '0' | '1';
+  offline_notify_disabled?: boolean | 0 | 1 | '0' | '1';
+
+  price?: string | number | null;
+  billing_cycle?: BillingCycle | string | null;
+  auto_renewal?: boolean | 0 | 1 | '0' | '1';
+  currency?: string | null;
+  expire_date?: string | null;
+
+  traffic_limit?: string | number | null;
+  traffic_calc_type?: TrafficCalcType;
+  traffic_alert_percent?: number | null;
+  traffic_overage_action?: TrafficOverageAction;
+  traffic_throttle_kbps?: number | null;
+  reset_day?: number;
+  rx_correction?: number | null;
+  tx_correction?: number | null;
+
+  interface?: string | null;
+  collect_interval?: CollectInterval | number;
+  report_interval?: ReportInterval | number;
+  wss_report_interval?: WssReportInterval | number;
+  connection_mode?: ConnectionMode;
+  ping_mode?: PingMode;
+  auto_update?: boolean | 0 | 1 | '0' | '1';
+
+  custom_ct?: string | null;
+  custom_cu?: string | null;
+  custom_cm?: string | null;
+  custom_bd?: string | null;
+  node_1?: string | null;
+  node_2?: string | null;
+  node_3?: string | null;
+  node_4?: string | null;
+
+  asset_meta?: AssetMetaPatch;
+}
+
+export interface ServerDetailData {
+  server: RawCfsmServer;
+  asset_meta: Record<string, unknown> | null;
+  ddns: RawDdnsItem | null;
+  probe_health: Record<string, unknown> | null;
+  ddnsSource?: 'server_detail' | 'snapshot_fallback' | 'none';
+}
+
+export interface DdnsUpdatePayload {
+  enabled: boolean;
+  domains: string[];
+  record_types: DdnsRecordTypes;
+  proxied: boolean;
+  ttl: number;
+  zone_id?: string;
+}
+
+export interface DdnsSyncPayload {
+  serverId?: string;
+  force?: boolean;
+}
+
+export interface DdnsSyncItemResult {
+  server_id: string;
+  server_name?: string;
+  status: string;
+  changed?: boolean;
+  domains?: string[];
+  ipv4?: string;
+  ipv6?: string;
+  error?: string;
+}
+
+export interface DdnsSyncResult {
+  syncedCount: number;
+  changedCount: number;
+  failedCount: number;
+  skippedCount: number;
+  items: DdnsSyncItemResult[];
+  raw?: Record<string, unknown>;
+}
+
+export interface AgentCommandOptions {
+  mode: 'install' | 'uninstall';
+  target_os: AgentTargetOs;
+  install_mode?: AgentInstallMode;
+  gh_proxy?: string;
+  version?: string;
+  instance?: string;
+  auto_update?: boolean;
+  all?: boolean;
+  host?: string;
+}
+
+export interface AutoDiscoveryCommandOptions {
+  target_os: AgentTargetOs;
+  install_mode?: AgentInstallMode;
+  gh_proxy?: string;
+  version?: string;
+  instance?: string;
+  name?: string;
+  auto_update?: boolean;
+  host?: string;
+}
+
+export interface AgentCommandResult {
+  command: string;
+  mode: string;
+  targetOs: string;
+  warnings?: string[];
+  autoDiscoveryEnabled?: boolean;
 }
 
 export type SaveConfigResult =

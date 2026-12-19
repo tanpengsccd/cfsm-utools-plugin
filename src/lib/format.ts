@@ -289,9 +289,42 @@ export function resolveProviderPanelUrl(
   return server.assetMeta.panelUrl || server.assetMeta.renewalUrl || '';
 }
 
-export function buildTokenApplyUrl(baseUrl: string): string {
-  const value = baseUrl.trim();
-  if (!/^https?:\/\/[^/\s]/i.test(value) || /[\\\u0000-\u001f]/.test(value) || value.length > 512) return '';
+export interface TokenApplyUrlOptions {
+  scope?: 'read' | 'full';
+  name?: string;
+  apiIndex?: number;
+}
+
+export type AdminDeepLinkKey =
+  | 'security'
+  | 'api_tokens'
+  | 'cloudflare'
+  | 'notifications'
+  | 'audit'
+  | 'display'
+  | 'ping'
+  | 'database'
+  | 'themeStore'
+  | 'editServer';
+
+export type AdminDeepLinkTarget =
+  | AdminDeepLinkKey
+  | {
+      target: AdminDeepLinkKey;
+      serverId?: string;
+      apiIndex?: number;
+    };
+
+export interface AdminDeepLinkOptions {
+  serverId?: string;
+  apiIndex?: number;
+}
+
+function normalizePanelAdminOriginPath(panelUrl: string): string {
+  const value = String(panelUrl ?? '').trim();
+  if (!/^https?:\/\/[^/\s]/i.test(value) || /[\\\u0000-\u001f]/.test(value) || value.length > 512) {
+    return '';
+  }
   try {
     const url = new URL(value);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
@@ -299,8 +332,75 @@ export function buildTokenApplyUrl(baseUrl: string): string {
     const cleanPath = url.pathname
       .replace(/\/+$/, '')
       .replace(/\/admin(?:\/.*)?$/i, '');
-    return `${url.origin}${cleanPath}/admin?tab=api_tokens&action=create_token&scope=read&name=uTools%20CFSM`;
+    return `${url.origin}${cleanPath}`;
   } catch {
     return '';
+  }
+}
+
+function formatApiIndexSuffix(apiIndex?: number): string {
+  if (apiIndex === undefined || apiIndex === null) return '';
+  if (!Number.isInteger(apiIndex) || apiIndex < 0) return '';
+  return `&apiIndex=${apiIndex}`;
+}
+
+export function buildTokenApplyUrl(
+  baseUrl: string,
+  options?: TokenApplyUrlOptions,
+): string {
+  const originPath = normalizePanelAdminOriginPath(baseUrl);
+  if (!originPath) return '';
+  const scope = options?.scope === 'full' ? 'full' : 'read';
+  const defaultName = scope === 'full' ? 'uTools CFSM Write' : 'uTools CFSM';
+  const cleanName = String(options?.name ?? defaultName)
+    .replace(/[\u0000-\u001f\u007f<>]/g, '')
+    .trim()
+    .slice(0, 64) || defaultName;
+  return `${originPath}/admin?tab=api_tokens&action=create_token&scope=${scope}&name=${encodeURIComponent(cleanName)}${formatApiIndexSuffix(options?.apiIndex)}`;
+}
+
+/**
+ * 生成严格对齐 CFSM / emerald-light 路由规范的 L3 Web 管理端深链。
+ * 绝不使用无效参数 tab=alerts 或 tab=audit。
+ */
+export function buildAdminDeepLink(
+  panelUrl: string,
+  target: AdminDeepLinkTarget,
+  options?: AdminDeepLinkOptions,
+): string {
+  const originPath = normalizePanelAdminOriginPath(panelUrl);
+  if (!originPath) return '';
+
+  const key: AdminDeepLinkKey = typeof target === 'string' ? target : target.target;
+  const serverId = typeof target === 'string' ? options?.serverId : (target.serverId ?? options?.serverId);
+  const apiIndex = typeof target === 'string' ? options?.apiIndex : (target.apiIndex ?? options?.apiIndex);
+  const suffix = formatApiIndexSuffix(apiIndex);
+
+  switch (key) {
+    case 'security':
+      return `${originPath}/admin?tab=settings&section=security${suffix}`;
+    case 'api_tokens':
+      return `${originPath}/admin?tab=api_tokens${suffix}`;
+    case 'cloudflare':
+      return `${originPath}/admin?tab=settings&section=cloudflare${suffix}`;
+    case 'notifications':
+      return `${originPath}/admin?tab=settings&section=notifications${suffix}`;
+    case 'audit':
+      return `${originPath}/admin?tab=apiMcp${suffix}`;
+    case 'display':
+      return `${originPath}/admin?tab=settings&section=display${suffix}`;
+    case 'ping':
+      return `${originPath}/admin?tab=settings&section=ping${suffix}`;
+    case 'database':
+      return `${originPath}/admin?tab=database${suffix}`;
+    case 'themeStore':
+      return `${originPath}/admin?tab=themeStore${suffix}`;
+    case 'editServer': {
+      const cleanId = String(serverId ?? '').trim();
+      if (!cleanId) return '';
+      return `${originPath}/admin?edit=${encodeURIComponent(cleanId)}${suffix}`;
+    }
+    default:
+      return '';
   }
 }

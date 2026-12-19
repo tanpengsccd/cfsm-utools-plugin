@@ -1,4 +1,4 @@
-import { buildMockSnapshot } from '../src/lib/mockBridge';
+import { buildMockSnapshot, createMockBridge } from '../src/lib/mockBridge';
 import { normalizeSnapshot } from '../src/lib/normalizer';
 import { buildSearchIndex, buildPushIndex } from '../src/lib/search';
 import childProcess from 'node:child_process';
@@ -66,7 +66,7 @@ describe('public/preload.js CommonJS bridge', () => {
   let server: http.Server;
   let baseUrl: string;
   let routeHandler: (req: http.IncomingMessage, res: http.ServerResponse) => void;
-  let requestLog: Array<{ url: string; headers: http.IncomingHttpHeaders }>;
+  let requestLog: Array<{ method: string; url: string; headers: http.IncomingHttpHeaders }>;
 
   beforeAll(async () => {
     const loaded = loadPreloadCommonJs(undefined);
@@ -78,7 +78,7 @@ describe('public/preload.js CommonJS bridge', () => {
     };
 
     server = http.createServer((req, res) => {
-      requestLog.push({ url: req.url || '', headers: req.headers });
+      requestLog.push({ method: req.method || 'GET', url: req.url || '', headers: req.headers });
       routeHandler(req, res);
     });
 
@@ -407,24 +407,47 @@ describe('public/preload.js CommonJS bridge', () => {
     expect((await bridge.fetchSnapshot()).errorCode).toBe('TIMEOUT');
   });
 
-  it('testConnection probes compact endpoint without mutating config.json or snapshot.json', async () => {
+  it('testConnection probes compact endpoint and tokenMeta without mutating config.json or snapshot.json', async () => {
     const bridge = preload.createBridge({ localDataDir: tmpDir });
     routeHandler = (req, res) => {
-      expect(req.url).toBe('/api/v1/servers?compact=true');
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          ok: true,
-          data: {
-            total: 2,
-            compact: true,
-            servers: [
-              { id: '1', name: 'A', is_online: true },
-              { id: '2', name: 'B', is_online: false },
-            ],
-          },
-        }),
-      );
+      if (req.url === '/api/v1/servers?compact=true') {
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'X-CFSM-Token-Scope': 'read',
+        });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            data: {
+              total: 2,
+              compact: true,
+              servers: [
+                { id: '1', name: 'A', is_online: true },
+                { id: '2', name: 'B', is_online: false },
+              ],
+            },
+          }),
+        );
+        return;
+      }
+      if (req.url === '/api/v1/me') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'X-CFSM-Token-Scope': 'read' });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            data: {
+              kind: 'api_token',
+              name: 'uTools Read',
+              scope: 'read',
+              expires_at: null,
+              capabilities: { can_read: true, can_mutate: false, can_manage_credentials: false },
+            },
+          }),
+        );
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: { code: 'not_found', message: 'Not Found' } }));
     };
 
     const result = await bridge.testConnection({
@@ -435,6 +458,8 @@ describe('public/preload.js CommonJS bridge', () => {
     expect(result.ok).toBe(true);
     expect(result.serverCount).toBe(2);
     expect(result.onlineCount).toBe(1);
+    expect(result.tokenMeta).toMatchObject({ scope: 'read', source: 'me', name: 'uTools Read', canMutate: false });
+    expect(requestLog[0]?.url).toBe('/api/v1/servers?compact=true');
     expect(fs.existsSync(path.join(tmpDir, 'config.json'))).toBe(false);
     expect(fs.existsSync(path.join(tmpDir, 'snapshot.json'))).toBe(false);
   });
@@ -1125,7 +1150,8 @@ describe('public/preload.js CommonJS bridge', () => {
       expect(httpsViaSocks.routeLabel).toBe(`自定义代理 socks5://127.0.0.1:${socksPort}`);
       expect(httpsViaSocks.routeLabel).not.toContain('socksuser');
       expect(httpsViaSocks.routeLabel).not.toContain('sockspass');
-      expect(socksLog[1]).toMatchObject({
+      const httpsSocksEntry = socksLog.find((entry) => entry.port === httpsPort && entry.authUser === 'socksuser');
+      expect(httpsSocksEntry).toMatchObject({
         atyp: 0x03,
         host: 'panel.example.com',
         port: httpsPort,
@@ -1330,5 +1356,556 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
     expect(domOnMainPush).toHaveBeenCalledTimes(1);
     expect((domWin.cfsmBridge as CfsmBridge).ensureMainPush?.()).toBe(true);
     expect(domOnMainPush).toHaveBeenCalledTimes(1);
+  });
+
+  it('implements 4-level token capability probing (header/304 -> /api/v1/me -> MCP tools/list -> 403 fallback)', async () => {
+    const bridge = preload.createBridge({ localDataDir: tmpDir });
+    bridge.saveConfig({
+      baseUrl,
+      apiToken: 'cfsm_demo_token_placeholder_probe',
+      proxyMode: 'direct',
+    });
+
+    // Level 1: fetchSnapshot 200 与 304 随路解析 X-CFSM-Token-Scope，0 额外请求并持久化到 config.json
+    let headerScope = 'full';
+    routeHandler = (req, res) => {
+      if (req.url?.startsWith('/api/v1/servers')) {
+        if (req.headers['if-none-match'] === 'W/"s-v1"') {
+          res.writeHead(304, { ETag: 'W/"s-v1"', 'X-CFSM-Token-Scope': headerScope });
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          ETag: 'W/"s-v1"',
+          'X-CFSM-Token-Scope': headerScope,
+        });
+        res.end(JSON.stringify({ ok: true, data: { total: 1, servers: [{ id: 's1', name: 'N1', ddns: {} }] } }));
+        return;
+      }
+      res.writeHead(404).end();
+    };
+
+    const snap1 = await bridge.fetchSnapshot();
+    expect(snap1.ok).toBe(true);
+    expect(snap1.tokenMeta).toMatchObject({ scope: 'full', source: 'header', canMutate: true });
+    expect(bridge.loadConfig().tokenScope).toBe('full');
+    expect(requestLog).toHaveLength(1);
+
+    // 304 Not Modified 也随路感知权限变更（full -> read），0 额外请求
+    requestLog = [];
+    headerScope = 'read';
+    const snap304 = await bridge.fetchSnapshot();
+    expect(snap304.ok).toBe(true);
+    expect(snap304.notModified).toBe(true);
+    expect(snap304.tokenMeta).toMatchObject({ scope: 'read', source: 'header', canMutate: false });
+    expect(bridge.loadConfig().tokenScope).toBe('read');
+    expect(requestLog).toHaveLength(1);
+
+    // Level 2: probeTokenMeta 优先调用 GET /api/v1/me（不打 /mcp）
+    requestLog = [];
+    routeHandler = (req, res) => {
+      if (req.url === '/api/v1/me') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'X-CFSM-Token-Scope': 'full' });
+        res.end(JSON.stringify({
+          ok: true,
+          data: {
+            kind: 'api_token',
+            name: 'uTools CFSM Write',
+            token_prefix: 'cfsm_demo_to...',
+            scope: 'full',
+            expires_at: '2027-01-01T00:00:00Z',
+            capabilities: { can_read: true, can_mutate: true, can_manage_credentials: false },
+          },
+        }));
+        return;
+      }
+      res.writeHead(404).end();
+    };
+    const meProbe = await bridge.probeTokenMeta();
+    expect(meProbe.ok).toBe(true);
+    if (meProbe.ok) {
+      expect(meProbe.data).toMatchObject({
+        scope: 'full',
+        source: 'me',
+        name: 'uTools CFSM Write',
+        expiresAt: '2027-01-01T00:00:00Z',
+        canRead: true,
+        canMutate: true,
+        canManageCredentials: false,
+      });
+    }
+    expect(requestLog.map((r) => r.url)).toEqual(['/api/v1/me']);
+    expect(bridge.loadConfig().tokenScope).toBe('full');
+
+    // Level 3a: 旧版 CFSM /api/v1/me 返回 404 -> 降级 POST /mcp tools/list（22 工具含 cfsm_update_server -> full）
+    requestLog = [];
+    let mcpTools = [
+      { name: 'cfsm_list_servers' },
+      { name: 'cfsm_update_server' },
+    ];
+    routeHandler = (req, res) => {
+      if (req.url === '/api/v1/me') {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: { code: 'not_found', message: 'Not Found' } }));
+        return;
+      }
+      if (req.url === '/mcp' && req.method === 'POST') {
+        const chunks: Buffer[] = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          expect(parsed).toEqual({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: mcpTools } }));
+        });
+        return;
+      }
+      res.writeHead(404).end();
+    };
+
+    const mcpFull = await bridge.probeTokenMeta();
+    expect(mcpFull.ok).toBe(true);
+    if (mcpFull.ok) {
+      expect(mcpFull.data).toMatchObject({ scope: 'full', source: 'mcp', canMutate: true });
+    }
+    expect(requestLog.map((r) => `${r.method} ${r.url}`)).toEqual(['GET /api/v1/me', 'POST /mcp']);
+
+    // Level 3b: 旧版 MCP 仅返回只读工具（9 工具不含写工具）-> read
+    mcpTools = [{ name: 'cfsm_list_servers' }, { name: 'cfsm_get_overview' }];
+    const mcpRead = await bridge.probeTokenMeta();
+    expect(mcpRead.ok).toBe(true);
+    if (mcpRead.ok) {
+      expect(mcpRead.data).toMatchObject({ scope: 'read', source: 'mcp', canMutate: false });
+    }
+
+    // testConnection：响应头已有 X-CFSM-Token-Scope 且 /api/v1/me 404 时直接以头为准，绝不打 /mcp
+    requestLog = [];
+    routeHandler = (req, res) => {
+      if (req.url === '/api/v1/servers?compact=true') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'X-CFSM-Token-Scope': 'full' });
+        res.end(JSON.stringify({ ok: true, data: { servers: [{ id: '1', is_online: true }] } }));
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: { code: 'not_found', message: 'Not Found' } }));
+    };
+    const tcWithHeader = await bridge.testConnection({
+      baseUrl,
+      apiToken: 'cfsm_demo_token_placeholder_probe',
+      proxyMode: 'direct',
+    });
+    expect(tcWithHeader.ok).toBe(true);
+    expect(tcWithHeader.tokenMeta).toMatchObject({ scope: 'full', source: 'header', canMutate: true });
+    expect(requestLog.some((r) => r.url === '/mcp')).toBe(false);
+
+    // Level 4: 写接口收到 403 insufficient_scope -> 返回 FORBIDDEN_READONLY 并立即自动降级持久化为 read
+    bridge.saveConfig({ tokenScope: 'full' });
+    routeHandler = (_req, res) => {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        ok: false,
+        error: { code: 'insufficient_scope', message: 'Write permission required' },
+      }));
+    };
+    const denied = await bridge.updateServer('srv-1', { note: 'blocked' });
+    expect(denied.ok).toBe(false);
+    if (!denied.ok) {
+      expect(denied.code).toBe('FORBIDDEN_READONLY');
+      expect(denied.httpStatus).toBe(403);
+      expect(denied.tokenMeta).toMatchObject({ scope: 'read', source: 'fallback_403', canMutate: false });
+    }
+    expect(bridge.loadConfig().tokenScope).toBe('read');
+  });
+
+  it('executes POST/PATCH/PUT/DELETE write engine, single-request hydration/create, confirm gate, redirect safety, proxy & hard timeout', async () => {
+    const bridge = preload.createBridge({ localDataDir: tmpDir, minTimeoutMs: 50, timeoutMs: 300 });
+    bridge.saveConfig({
+      baseUrl,
+      apiToken: 'cfsm_demo_full_write_token_placeholder',
+      proxyMode: 'direct',
+    });
+
+    const receivedBodies: Array<{ method: string; url: string; body: unknown }> = [];
+    routeHandler = (req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        const body = raw ? JSON.parse(raw) : null;
+        receivedBodies.push({ method: req.method || '', url: req.url || '', body });
+
+        if (req.method === 'POST' && req.url === '/api/v1/servers') {
+          res.writeHead(201, { 'Content-Type': 'application/json', 'X-CFSM-Token-Scope': 'full' });
+          res.end(JSON.stringify({
+            ok: true,
+            data: {
+              server: { id: 'srv-new-1', name: body.name, server_group: body.server_group },
+              install_command: {
+                command: 'curl -fsSL https://raw.example.com/install.sh | bash -s -- --id srv-new-1',
+                mode: 'install',
+                target_os: body.install_options?.target_os || 'linux',
+              },
+            },
+          }));
+          return;
+        }
+        if (req.method === 'GET' && req.url === '/api/v1/servers/srv-with-ddns?include_ddns=true') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            ok: true,
+            data: {
+              id: 'srv-with-ddns',
+              name: '新版含 DDNS 节点',
+              asset_meta: { provider: 'ExampleCloud', ssh_port: 2222 },
+              ddns: { enabled: true, domains: ['a.example.com'], proxied: false, ttl: 120 },
+              probe_health: { degraded: false },
+            },
+          }));
+          return;
+        }
+        if (req.method === 'GET' && req.url === '/api/v1/servers/srv-legacy?include_ddns=true') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            ok: true,
+            data: { id: 'srv-legacy', name: '旧版无 DDNS 字段节点', asset_meta: { provider: 'Legacy' } },
+          }));
+          return;
+        }
+        if (req.method === 'PATCH' && req.url === '/api/v1/servers/srv-new-1') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, data: { server: { id: 'srv-new-1', ...body } } }));
+          return;
+        }
+        if (req.method === 'PUT' && req.url === '/api/v1/servers/order') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, data: { ids: body.ids } }));
+          return;
+        }
+        if (req.method === 'POST' && req.url === '/api/v1/servers/srv-new-1/agent-command') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            ok: true,
+            data: { command: 'bash uninstall.sh', mode: body.mode, target_os: body.target_os },
+          }));
+          return;
+        }
+        if (req.method === 'POST' && req.url === '/api/v1/agent-command/auto-discovery') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            ok: true,
+            data: { command: 'bash auto.sh', mode: 'install', target_os: body.target_os, auto_discovery_enabled: true },
+          }));
+          return;
+        }
+        if (req.method === 'PUT' && req.url === '/api/v1/servers/srv-new-1/ddns') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, data: { ddns: { server_id: 'srv-new-1', ...body } } }));
+          return;
+        }
+        if (req.method === 'POST' && req.url === '/api/v1/ddns/sync') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            ok: true,
+            data: {
+              synced: 1,
+              changed: 1,
+              failed: 0,
+              skipped: 0,
+              results: [{ server_id: body.server_id || 'srv-new-1', status: 'updated', changed: true }],
+            },
+          }));
+          return;
+        }
+        if (req.method === 'DELETE' && req.url === '/api/v1/servers/srv-new-1?confirm=true') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, data: { deleted: true } }));
+          return;
+        }
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: { code: 'not_found', message: 'Not Found' } }));
+      });
+    };
+
+    // 1. createServer 单请求默认携带 include_install_command=true
+    const created = await bridge.createServer({
+      name: '大阪新节点',
+      server_group: '日本',
+      install_options: { target_os: 'docker', auto_update: true },
+    });
+    expect(created.ok).toBe(true);
+    if (created.ok) {
+      expect(created.data.server.id).toBe('srv-new-1');
+      expect(created.data.installCommand?.command).toContain('srv-new-1');
+      expect(created.data.installCommand?.targetOs).toBe('docker');
+    }
+    expect(receivedBodies[0]?.body).toMatchObject({
+      name: '大阪新节点',
+      include_install_command: true,
+      install_options: { target_os: 'docker', auto_update: true },
+    });
+
+    // 2. getServerDetail 新版单请求直接拿到 DDNS
+    requestLog = [];
+    const detailNew = await bridge.getServerDetail('srv-with-ddns');
+    expect(detailNew.ok).toBe(true);
+    if (detailNew.ok) {
+      expect(detailNew.data.ddnsSource).toBe('server_detail');
+      expect(detailNew.data.ddns?.domains).toEqual(['a.example.com']);
+      expect(detailNew.data.asset_meta?.ssh_port).toBe(2222);
+    }
+    expect(requestLog).toHaveLength(1);
+
+    // 3. getServerDetail 旧版响应无 ddns -> 自动从本地快照补齐且仅发 1 次请求
+    fs.writeFileSync(
+      path.join(tmpDir, 'snapshot.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        sourceBaseUrl: baseUrl,
+        fetchedAt: Date.now(),
+        ddnsFetchedAt: Date.now(),
+        etag: '',
+        ddnsGlobalEnabled: true,
+        rawServers: [{ id: 'srv-legacy', name: '旧版节点' }],
+        ddnsItems: [{ server_id: 'srv-legacy', enabled: true, domains: ['legacy.example.com'] }],
+        meta: { total: 1, compact: false, inlineDdns: false },
+      }),
+    );
+    requestLog = [];
+    const detailLegacy = await bridge.getServerDetail('srv-legacy');
+    expect(detailLegacy.ok).toBe(true);
+    if (detailLegacy.ok) {
+      expect(detailLegacy.data.ddnsSource).toBe('snapshot_fallback');
+      expect(detailLegacy.data.ddns?.domains).toEqual(['legacy.example.com']);
+    }
+    expect(requestLog).toHaveLength(1);
+
+    // 4. PATCH / PUT / POST agent-command / auto-discovery / DDNS / sync
+    expect((await bridge.updateServer('srv-new-1', { note: '已更新', reset_day: 10 })).ok).toBe(true);
+    const reordered = await bridge.reorderServers(['srv-new-1', 'srv-legacy']);
+    expect(reordered.ok).toBe(true);
+    const agentCmd = await bridge.getAgentCommand('srv-new-1', { mode: 'uninstall', target_os: 'linux' });
+    expect(agentCmd.ok && agentCmd.data.command).toBe('bash uninstall.sh');
+    const autoCmd = await bridge.getAutoDiscoveryCommand({ target_os: 'mac', name: 'MacMini' });
+    expect(autoCmd.ok && autoCmd.data.autoDiscoveryEnabled).toBe(true);
+    const ddnsSaved = await bridge.updateServerDdns('srv-new-1', {
+      enabled: true,
+      domains: ['osaka.example.com'],
+      record_types: 'both',
+      proxied: true,
+      ttl: 600,
+    });
+    expect(ddnsSaved.ok && ddnsSaved.data.ddns.ttl).toBe(1);
+    const synced = await bridge.syncDdns({ serverId: 'srv-new-1', force: true });
+    expect(synced.ok && synced.data.changedCount).toBe(1);
+
+    // 5. deleteServer 硬校验 confirm === true（未传 true 本地拦截 0 网络请求）
+    requestLog = [];
+    const blockedDel = await bridge.deleteServer('srv-new-1', false as unknown as true);
+    expect(blockedDel.ok).toBe(false);
+    if (!blockedDel.ok) expect(blockedDel.code).toBe('VALIDATION_ERROR');
+    expect(requestLog).toHaveLength(0);
+
+    const okDel = await bridge.deleteServer('srv-new-1', true);
+    expect(okDel.ok && okDel.data.deletedId).toBe('srv-new-1');
+    expect(requestLog.map((r) => `${r.method} ${r.url}`)).toEqual(['DELETE /api/v1/servers/srv-new-1?confirm=true']);
+
+    // 6. 写方法禁止跟随 302 跨方法重定向，允许 307 同主机保留方法与请求体
+    requestLog = [];
+    routeHandler = (req, res) => {
+      if (req.url === '/api/v1/servers/redir302') {
+        res.writeHead(302, { Location: '/api/v1/servers/target' });
+        res.end();
+        return;
+      }
+      if (req.url === '/api/v1/servers/redir307') {
+        res.writeHead(307, { Location: '/api/v1/servers/target307' });
+        res.end();
+        return;
+      }
+      if (req.url === '/api/v1/servers/target307' && req.method === 'PATCH') {
+        const chunks: Buffer[] = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, data: { server: { id: 'target307', ...parsed } } }));
+        });
+        return;
+      }
+      res.writeHead(404).end();
+    };
+    const noFollow302 = await bridge.updateServer('redir302', { note: 'no-follow' });
+    expect(noFollow302.ok).toBe(false);
+    expect(requestLog.map((r) => r.url)).toEqual(['/api/v1/servers/redir302']);
+
+    requestLog = [];
+    const follow307 = await bridge.updateServer('redir307', { note: 'kept-body' });
+    expect(follow307.ok).toBe(true);
+    if (follow307.ok) expect(follow307.data.server.note).toBe('kept-body');
+    expect(requestLog.map((r) => `${r.method} ${r.url}`)).toEqual([
+      'PATCH /api/v1/servers/redir307',
+      'PATCH /api/v1/servers/target307',
+    ]);
+
+    // 7. 写请求挂起黑洞硬超时 & 经 HTTP 代理发送 JSON body
+    const blackholeSockets = new Set<net.Socket>();
+    const blackhole = net.createServer((s) => {
+      blackholeSockets.add(s);
+      s.resume();
+      s.on('close', () => blackholeSockets.delete(s));
+    });
+    await new Promise<void>((resolve) => blackhole.listen(0, '127.0.0.1', () => resolve()));
+    const bhPort = (blackhole.address() as net.AddressInfo).port;
+    const httpProxyLog: string[] = [];
+    const writeProxy = http.createServer((req, res) => {
+      httpProxyLog.push(`${req.method} ${req.url}`);
+      const parsed = new URL(req.url || baseUrl);
+      const up = http.request({
+        hostname: '127.0.0.1',
+        port: Number(parsed.port),
+        path: `${parsed.pathname}${parsed.search}`,
+        method: req.method,
+        headers: req.headers,
+        agent: false,
+      }, (upRes) => {
+        res.writeHead(upRes.statusCode || 502, upRes.headers);
+        upRes.pipe(res);
+      });
+      req.pipe(up);
+    });
+    await new Promise<void>((resolve) => writeProxy.listen(0, '127.0.0.1', () => resolve()));
+    const writeProxyPort = (writeProxy.address() as net.AddressInfo).port;
+
+    try {
+      bridge.saveConfig({ baseUrl: `http://127.0.0.1:${bhPort}`, proxyMode: 'direct' });
+      const t0 = Date.now();
+      const timedOut = await bridge.createServer({ name: 'Blackhole' });
+      expect(timedOut.ok).toBe(false);
+      if (!timedOut.ok) expect(timedOut.code).toBe('TIMEOUT');
+      expect(Date.now() - t0).toBeLessThan(1200);
+
+      // 通过 HTTP 代理发 PATCH
+      routeHandler = (req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, data: { server: { id: 'via-proxy', ...body } } }));
+        });
+      };
+      bridge.saveConfig({
+        baseUrl,
+        proxyMode: 'custom',
+        proxyUrl: `http://127.0.0.1:${writeProxyPort}`,
+      });
+      const viaProxy = await bridge.updateServer('via-proxy', { note: 'proxied-patch' });
+      expect(viaProxy.ok).toBe(true);
+      if (viaProxy.ok) expect(viaProxy.data.server.note).toBe('proxied-patch');
+      expect(httpProxyLog[0]).toContain('PATCH ');
+    } finally {
+      for (const s of blackholeSockets) s.destroy();
+      writeProxy.closeAllConnections?.();
+      await new Promise<void>((resolve) => blackhole.close(() => resolve()));
+      await new Promise<void>((resolve) => writeProxy.close(() => resolve()));
+    }
+
+    // 8. readClipboardText 纯本地零网络
+    requestLog = [];
+    const clipBridge = preload.createBridge({
+      localDataDir: tmpDir,
+      platform: 'darwin',
+      execFileSync: vi.fn((cmd) => {
+        expect(cmd).toBe('pbpaste');
+        return 'cfsm_demo_clipboard_token_placeholder_01';
+      }),
+    });
+    expect(clipBridge.readClipboardText()).toBe('cfsm_demo_clipboard_token_placeholder_01');
+    expect(requestLog).toHaveLength(0);
+  });
+
+  it('supports dual-scope mockBridge (read vs full) for Phase 2A QA and browser dev', async () => {
+    const mock = createMockBridge();
+
+    // 切换到只读态：所有写方法返回 FORBIDDEN_READONLY (403)
+    const winRef = (globalThis as { window?: { __CFSM_MOCK_SCOPE__?: string } }).window;
+    const prevScope = winRef?.__CFSM_MOCK_SCOPE__;
+    try {
+      if (winRef) winRef.__CFSM_MOCK_SCOPE__ = 'read';
+      else mock.saveConfig({ tokenScope: 'read' });
+
+      const readProbe = await mock.probeTokenMeta();
+      expect(readProbe.ok && readProbe.data.scope).toBe('read');
+
+      const roCreate = await mock.createServer({ name: 'ShouldFail' });
+      expect(roCreate.ok).toBe(false);
+      if (!roCreate.ok) {
+        expect(roCreate.code).toBe('FORBIDDEN_READONLY');
+        expect(roCreate.httpStatus).toBe(403);
+      }
+      const roUpdate = await mock.updateServer('11111111-1111-4111-8111-111111111101', { note: 'x' });
+      expect(!roUpdate.ok && roUpdate.code).toBe('FORBIDDEN_READONLY');
+      const roDel = await mock.deleteServer('11111111-1111-4111-8111-111111111101', true);
+      expect(!roDel.ok && roDel.code).toBe('FORBIDDEN_READONLY');
+      const roSync = await mock.syncDdns({ force: true });
+      expect(!roSync.ok && roSync.code).toBe('FORBIDDEN_READONLY');
+
+      // 切换到读写态：全链路 CRUD + DDNS 同步 + 重排 + 命令生成
+      if (winRef) winRef.__CFSM_MOCK_SCOPE__ = 'full';
+      else mock.saveConfig({ tokenScope: 'full' });
+
+      const created = await mock.createServer({
+        name: 'Mock 新增节点',
+        server_group: '测试组',
+        install_options: { target_os: 'linux' },
+      });
+      expect(created.ok).toBe(true);
+      const newId = created.ok ? String(created.data.server.id) : '';
+      expect(created.ok && created.data.installCommand?.command).toContain(newId);
+
+      const detail = await mock.getServerDetail(newId);
+      expect(detail.ok && detail.data.server.name).toBe('Mock 新增节点');
+
+      const updated = await mock.updateServer(newId, {
+        note: '已更新备注',
+        add_tags: ['新建'],
+        asset_meta: { provider: 'MockCloud', ssh_port: 2222 },
+      });
+      expect(updated.ok && updated.data.server.note).toBe('已更新备注');
+
+      const ddns = await mock.updateServerDdns(newId, {
+        enabled: true,
+        domains: ['new-node.example.com'],
+        record_types: 'both',
+        proxied: true,
+        ttl: 300,
+      });
+      expect(ddns.ok && ddns.data.ddns.ttl).toBe(1);
+
+      const syncAll = await mock.syncDdns({ force: true });
+      expect(syncAll.ok && syncAll.data.changedCount).toBeGreaterThan(0);
+
+      const reordered = await mock.reorderServers([newId, '11111111-1111-4111-8111-111111111101']);
+      expect(reordered.ok).toBe(true);
+
+      const unCmd = await mock.getAgentCommand(newId, { mode: 'uninstall', target_os: 'linux' });
+      expect(unCmd.ok && unCmd.data.command).toContain('uninstall');
+
+      const autoCmd = await mock.getAutoDiscoveryCommand({ target_os: 'docker' });
+      expect(autoCmd.ok && autoCmd.data.autoDiscoveryEnabled).toBe(true);
+
+      const blockedDel = await mock.deleteServer(newId, false as unknown as true);
+      expect(!blockedDel.ok && blockedDel.code).toBe('VALIDATION_ERROR');
+
+      const deleted = await mock.deleteServer(newId, true);
+      expect(deleted.ok && deleted.data.deletedId).toBe(newId);
+      expect((await mock.getServerDetail(newId)).ok).toBe(false);
+    } finally {
+      if (winRef) {
+        if (prevScope === undefined) delete winRef.__CFSM_MOCK_SCOPE__;
+        else winRef.__CFSM_MOCK_SCOPE__ = prevScope;
+      }
+    }
   });
 });
