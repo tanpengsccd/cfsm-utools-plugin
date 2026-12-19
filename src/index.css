@@ -757,3 +757,218 @@ form > p,
   gap: 8px;
   margin-bottom: 6px;
 }
+
+button,
+select,
+summary,
+.check {
+  min-width: 28px;
+  min-height: 28px;
+}
+nav > button {
+  font-size: 12px;
+  padding-inline: 6px;
+}
+.badge {
+  border-radius: 16px;
+  background: var(--soft);
+}
+.badge.good {
+  background: var(--active-bg);
+}
+.badge svg {
+  width: 13px;
+  height: 13px;
+}
+.locked {
+  opacity: 0.68;
+  border: 1px dashed var(--muted);
+}
+.stack {
+  padding: 14px 18px;
+  overflow-wrap: anywhere;
+}
+.stack > * + * {
+  margin-top: 12px;
+}
+.stack fieldset {
+  margin-bottom: 0;
+}
+.stack input:not([type='checkbox']),
+.stack select,
+textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+textarea {
+  resize: vertical;
+}
+.fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 10px 12px;
+}
+.fields .check {
+  align-self: center;
+}
+.wrap,
+.tabs {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.wrap {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.tabs {
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  justify-content: space-between;
+}
+.drawer .scroll .wrap button,
+.wrap button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  padding: 4px 8px;
+}
+.drawer .primary,
+.drawer .primary:hover {
+  color: var(--panel);
+}
+.drawer button.danger,
+.danger,
+.danger:hover {
+  background: #b42040;
+  color: white;
+}
+.summary,
+.risk,
+.warning,
+.stack pre {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--soft);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.stack pre {
+  white-space: pre-wrap;
+  user-select: text;
+}
+.risk {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+.warning {
+  background: var(--warn-bg);
+  color: var(--amber);
+}
+.skeleton {
+  height: 140px;
+  margin-top: 10px;
+  background: repeating-linear-gradient(transparent 0 14px, var(--line) 14px 34px);
+}
+dialog footer {
+  overflow-wrap: anywhere;
+  flex: none;
+}
+dialog header {
+  flex: none;
+}
+.floats {
+  position: fixed;
+  z-index: 2147483647;
+  bottom: 32px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(680px, 96vw);
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  pointer-events: none;
+  font:
+    13px/1.5 -apple-system,
+    BlinkMacSystemFont,
+    'PingFang SC',
+    sans-serif;
+}
+.float,
+.floats output {
+  position: static;
+  transform: none;
+  padding: 9px 12px;
+  border-radius: 10px;
+  box-shadow: 0 4px 22px #0003;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.float {
+  pointer-events: auto;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.float span {
+  min-width: 0;
+}
+.float button {
+  flex: none;
+}
+.float button:not(.primary) {
+  color: var(--muted);
+}
+@media (min-width: 960px) {
+  .drawer {
+    width: min(580px, 54vw);
+  }
+}
+@media (max-width: 740px) {
+  nav > button {
+    padding-inline: 4px;
+  }
+  nav > svg,
+  .age {
+    display: none;
+  }
+  .float {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+}
+.drawer .sheet > .scroll {
+  flex: 1;
+}
+dialog.compact {
+  margin: 44px 12px auto auto;
+  width: min(380px, 94vw);
+  max-height: 86vh;
+}
+.compact::backdrop {
+  background: #09152028;
+}
+dialog .floats {
+  bottom: 64px;
+}
+article header button {
+  flex: none;
+}
+article header strong {
+  min-width: 50px;
+}
+article header small.bad:last-of-type {
+  flex-shrink: 0;
+}

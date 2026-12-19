@@ -1,22 +1,11 @@
+import { createPortal } from 'react-dom';
+import { TopDialog } from './Controls';
+import { useManagement } from './Management';
 import { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import {
-  X,
-  Monitor,
-  Moon,
-  Sun,
-  Settings2,
-  Search,
-  RefreshCw,
-  ArrowDownWideNarrow,
-} from 'lucide-react';
+import { X, Monitor, Moon, Sun, Settings2, Search, RefreshCw, ArrowDownWideNarrow } from 'lucide-react';
 import { getBridge, isMockBridge } from './lib/mockBridge';
 import { normalizeSnapshot, computeFleetStats } from './lib/normalizer';
-import {
-  buildSearchIndex,
-  searchServers,
-  buildPushIndex,
-  extractQueryFromEnterPayload,
-} from './lib/search';
+import { buildSearchIndex, searchServers, buildPushIndex, extractQueryFromEnterPayload } from './lib/search';
 import {
   formatRelativeTime,
   resolvePrimaryIp,
@@ -54,7 +43,9 @@ function hostCall<A extends unknown[], R>(method: ((...args: A) => R) | undefine
   }
 }
 const dark = () =>
-  hostCall(window.utools?.isDarkColors) ?? window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
+  hostCall(window.utools?.isDarkColors) ??
+  window.matchMedia?.('(prefers-color-scheme: dark)').matches ??
+  false;
 function Age({ time }: { time?: number }) {
   const [now, tick] = useState(Date.now);
   useEffect(() => {
@@ -143,13 +134,63 @@ function Dashboard() {
     }
   }, [bridge, snapshot, index]);
   const stats = useMemo(() => computeFleetStats(nodes), [nodes]);
-  const list = useMemo(
+  const [dialogs, setDialogs] = useState<HTMLDialogElement[]>([]);
+  const top = dialogs.at(-1);
+  const [token, prefill] = useState<string>();
+  const manage = useManagement({
+    config,
+    all: allNodes,
+    select,
+    notify,
+    downgrade: () =>
+      setConfig((c) => ({
+        ...c,
+        tokenScope: 'read',
+        tokenMeta: c.tokenMeta
+          ? { ...c.tokenMeta, scope: 'read', canMutate: false, canManageCredentials: false }
+          : null,
+      })),
+    filtered: !!query || !!group || filter !== 'all',
+    reset: () => {
+      reset();
+      hostCall(u?.setSubInputValue, '');
+    },
+    replace: (value) => {
+      prefill(value);
+      configure(true);
+    },
+    refresh: () => void refresh(true, true),
+    created: (server) => {
+      if (!server.id || !snapshot) return void refresh(true, true);
+      cache((s) => {
+        if (!s || s.rawServers.some((n) => n.id === server.id)) return s;
+        const rawServers = [...s.rawServers, server];
+        return { ...s, rawServers, meta: { ...s.meta, total: rawServers.length }, searchIndex: undefined };
+      });
+    },
+    deleted: (id) => {
+      if (focusedId.current === id) expand(false);
+      cache((s) => {
+        if (!s) return s;
+        const rawServers = s.rawServers.filter((n) => String(n.id) !== id);
+        return {
+          ...s,
+          rawServers,
+          meta: { ...s.meta, total: rawServers.length },
+          ddnsItems: s.ddnsItems.filter((d) => String(d.server_id) !== id),
+          searchIndex: undefined,
+        };
+      });
+    },
+  });
+  const matches = useMemo(
     () =>
       searchServers(query ? index() : nodes, { query, filter, sort, includeHidden: config.showHiddenServers })
         .filter((m) => !group || m.server.group === group)
         .map((m) => m.server),
     [nodes, index, query, filter, group, sort, config.showHiddenServers],
   );
+  const list = manage.sorting ?? matches;
   const firstRun = guide || !ready(config);
   const current = firstRun ? undefined : (list.find((n) => n.id === selected) ?? list[0]);
   const focusedId = useRef(current?.id);
@@ -178,7 +219,7 @@ function Dashboard() {
     select('');
     expand(false);
   }
-  async function refresh(force: boolean) {
+  async function refresh(force: boolean, quiet = false) {
     if (!force && (hidden.current || pending.current)) return;
     const seq = ++refreshSeqRef.current;
     pending.current = true;
@@ -189,6 +230,8 @@ function Dashboard() {
       const r = await bridge.fetchSnapshot({ force });
       if (seq !== refreshSeqRef.current) return;
       if (r.ok) {
+        if (r.tokenMeta && r.tokenMeta.scope !== 'unknown')
+          setConfig((c) => ({ ...c, tokenMeta: r.tokenMeta, tokenScope: r.tokenMeta?.scope }));
         if (r.snapshot) {
           if (focusedId.current) select(focusedId.current);
           cache(r.snapshot);
@@ -202,7 +245,7 @@ function Dashboard() {
               )
               .join(' · '),
           );
-        else if (force) notify(r.notModified ? '304 未变更' : '已更新节点快照');
+        else if (force && !quiet) notify(r.notModified ? '304 未变更' : '已更新节点快照');
       } else fail(connectionError(r));
     } catch {
       if (seq === refreshSeqRef.current) fail(hint());
@@ -214,12 +257,17 @@ function Dashboard() {
     }
   }
   function saved(c: PluginConfig) {
-    const changed = c.baseUrl !== config.baseUrl || c.apiToken !== config.apiToken || c.customUserAgent !== config.customUserAgent;
+    const changed =
+      c.baseUrl !== config.baseUrl ||
+      c.apiToken !== config.apiToken ||
+      c.customUserAgent !== config.customUserAgent;
+    prefill(undefined);
     setConfig(c);
     configure(false);
     showGuide(false);
     notify('设置已保存');
     if (changed) {
+      manage.resetSession();
       reset();
       cache(null);
       bridge.clearCache();
@@ -229,6 +277,7 @@ function Dashboard() {
   }
   const run: Run = async (n, key, value) => {
     if (key === 'details') {
+      if (manage.sorting) return;
       expand(true);
       return;
     }
@@ -264,28 +313,43 @@ function Dashboard() {
     }
   };
   function enter(code: string, type: string, payload: unknown, item?: PendingSelection) {
+    manage.clipboard();
+    manage.close();
+    prefill(undefined);
     hidden.current = false;
     show(true);
     setDark(dark());
     configure(code === 'cfsm-settings' || (ready(config) && item?.action === 'open-settings'));
-    if ((code !== 'cfsm-search' && code !== 'cfsm-quick-search') || !ready(config) || item?.action === 'open-settings') {
+    if (
+      (code !== 'cfsm-search' && code !== 'cfsm-quick-search') ||
+      !ready(config) ||
+      item?.action === 'open-settings'
+    ) {
       hostCall(u?.removeSubInput);
       return;
     }
     const fresh = item ? bridge.loadSnapshot() : null;
     const active = fresh?.sourceBaseUrl === config.baseUrl ? fresh : snapshot;
     if (active !== snapshot) cache(active);
-    const available = active === snapshot ? nodes : normalizeSnapshot(active).filter((n) => config.showHiddenServers || !n.isHidden);
+    const available =
+      active === snapshot
+        ? nodes
+        : normalizeSnapshot(active).filter((n) => config.showHiddenServers || !n.isHidden);
     const target = item?.serverId && available.find((n) => n.id === item.serverId);
     let initial = item?.query ?? extractQueryFromEnterPayload(type, payload);
-    if (target && initial && !searchServers([target], { query: initial, includeHidden: true }).length) initial = '';
+    if (target && initial && !searchServers([target], { query: initial, includeHidden: true }).length)
+      initial = '';
     reset(initial);
     if (target) {
       select(target.id);
       expand(true);
     }
     setupSearch(initial, Boolean(target));
-    if (!active || Date.now() - active.fetchedAt > config.refreshCooldownSec * 1000)
+    if (
+      !manage.waiting &&
+      config.tokenScope !== 'read' &&
+      (!active || Date.now() - active.fetchedAt > config.refreshCooldownSec * 1000)
+    )
       void refresh(false);
   }
   function setupSearch(initial: string, initializing: boolean) {
@@ -305,8 +369,10 @@ function Dashboard() {
   }
   // uTools 没有注销接口。稳定回调通过 ref 读取最新一次提交的索引和配置。
   const latest = useRef(enter);
+  const dismiss = useRef(manage.close);
   useLayoutEffect(() => {
     latest.current = enter;
+    dismiss.current = manage.close;
   });
   const registered = useRef(false);
   useLayoutEffect(() => {
@@ -324,6 +390,8 @@ function Dashboard() {
     hostCall(u?.onPluginOut, () => {
       early = null;
       hidden.current = true;
+      dismiss.current();
+      prefill(undefined);
       show(false);
       clearTimeout(timer.current);
       say('');
@@ -351,16 +419,21 @@ function Dashboard() {
   }, [current?.id, list]);
   useEffect(() => {
     function keydown(e: KeyboardEvent) {
-      if (e.isComposing || hidden.current) return;
+      if (e.isComposing || hidden.current || e.defaultPrevented) return;
       const k = e.key.toLowerCase(),
         mod = e.metaKey || e.ctrlKey;
+      if (k === 'escape' && top) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        top.querySelector<HTMLButtonElement>('header button')?.click();
+        return;
+      }
       if (k === 'escape' && (settings || detail)) {
         e.preventDefault();
         settings ? configure(false) : expand(false);
         return;
       }
-      if (settings || e.altKey) return;
-      if (detail && (k === 'enter' || k === ' ' || k.startsWith('arrow'))) return;
+      if (settings || manage.content || (detail && !(mod && k === ','))) return;
       if (guide && k === 'escape') {
         e.preventDefault();
         showGuide(false);
@@ -368,12 +441,29 @@ function Dashboard() {
       }
       const el = e.target as HTMLElement;
       if (el.isContentEditable || el.matches?.('input,textarea,select,[contenteditable=true]')) {
-        if (el.matches?.('input[type=search]') && (k === 'enter' || k === 'arrowdown')) {
+        if (el.matches?.('input[type=search]') && k === 'arrowdown') {
           e.preventDefault();
-          el.blur();
           grid.current?.focus();
-          if (k === 'enter' && current) void run(current, config.defaultAction);
         }
+        return;
+      }
+      if (manage.sorting) {
+        if (k === 'escape') {
+          e.preventDefault();
+          manage.cancel();
+        }
+        if (current && e.altKey && ['arrowup', 'arrowdown'].includes(k)) {
+          e.preventDefault();
+          manage.move(current, k === 'arrowup' ? -1 : 1);
+        }
+        if (!k.startsWith('arrow')) return;
+      }
+      if (e.altKey) return;
+      if (firstRun && !(mod && k === ',')) return;
+      if ((!mod && k === '/') || (mod && k === 'k')) {
+        e.preventDefault();
+        if (searchInput.current) searchInput.current.focus();
+        else hostCall(u?.subInputFocus);
         return;
       }
       if (mod && k === ',') {
@@ -381,12 +471,18 @@ function Dashboard() {
         configure(true);
         return;
       }
-      if (mod && k === 'r' && ready(config)) {
+      if (k === 'r' && ready(config)) {
         e.preventDefault();
         void refresh(true);
         return;
       }
       if (!current) return;
+      if (!mod && ['e', 'd', 'c', 's'].includes(k)) {
+        e.preventDefault();
+        if (k === 's') void run(current, 'copy-ssh');
+        else manage.action(current, k === 'e' ? '编辑' : k === 'd' ? 'DDNS' : '安装命令');
+        return;
+      }
       if (mod && k === 'c' && !e.shiftKey && window.getSelection()?.toString()) return;
       if (!mod && !detail && k.startsWith('arrow')) {
         const cols = Number(getComputedStyle(grid.current!).getPropertyValue('--cols')) || 2;
@@ -409,199 +505,216 @@ function Dashboard() {
         else void run(current, action);
       }
     }
-    window.addEventListener('keydown', keydown);
-    return () => window.removeEventListener('keydown', keydown);
+    window.addEventListener('keydown', keydown, true);
+    return () => window.removeEventListener('keydown', keydown, true);
   });
   return (
-    <div className="app" data-theme={resolvedTheme}>
-      {!firstRun && (
-        <div className="tools">
-          {mock && (
-            <div className="preview">
-              <Search />
-              <input
-                ref={searchInput}
-                aria-label="搜索节点"
-                type="search"
-                placeholder={placeholder}
-                value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  select('');
-                  showGuide(false);
-                }}
-              />
-              {query && (
-                <button
-                  aria-label="清空搜索"
-                  onClick={() => {
-                    setQuery('');
+    <TopDialog.Provider value={setDialogs}>
+      <div className="app" data-theme={resolvedTheme}>
+        {!firstRun && !manage.sorting && (
+          <div className="tools">
+            {mock && (
+              <div className="preview">
+                <Search />
+                <input
+                  ref={searchInput}
+                  aria-label="搜索节点"
+                  type="search"
+                  placeholder={placeholder}
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
                     select('');
-                    searchInput.current?.focus();
+                    showGuide(false);
                   }}
-                >
-                  <X />
-                </button>
-              )}
-              <small>演示数据</small>
-              <button onClick={() => showGuide(true)}>引导</button>
-            </div>
-          )}
-          <nav>
-            <div className="strip">
-              {chips.map(([key, label, count]) => (
-                <button
-                  key={key}
-                  className={key === 'offline' && count ? 'bad' : key === 'online' ? 'good' : ''}
-                  aria-pressed={filter === key}
-                  onClick={() => {
-                    filterBy(filter === key ? 'all' : key);
-                    select('');
-                  }}
-                >
-                  {label} <b>{count}</b>
-                </button>
-              ))}
-            </div>
-            <small className="age" title={unchanged ? '304 未变更' : '上次同步'}>
-              {busy ? '刷新中' : unchanged ? '304 未变更' : visible && <Age time={snapshot?.fetchedAt} />}
-            </small>
-            <button
-              title="强制刷新 · ⌘R"
-              aria-label="强制刷新"
-              disabled={!ready(config)}
-              onClick={() => refresh(true)}
-            >
-              <RefreshCw className={busy ? 'spin' : ''} />
-            </button>
-            <button
-              title={'主题 · ' + themes[config.theme]}
-              aria-label="切换主题"
-              onClick={() => {
-                const theme = ({ system: 'light', light: 'dark', dark: 'system' } as const)[config.theme];
-                const result = bridge.saveConfig({ theme });
-                if (result.ok) {
-                  setConfig(result.config);
-                  notify(themes[theme]);
-                } else notify(result.message || hint(result.errorCode));
-              }}
-            >
-              <Theme />
-            </button>
-            <button title="设置 · ⌘," aria-label="设置" onClick={() => configure(true)}>
-              <Settings2 />
-            </button>
-          </nav>
-          <nav>
-            <div className="strip groups">
-              {[['', stats.total], ...Object.entries(stats.groups)].map(([g, c]) => (
-                <button
-                  key={g}
-                  aria-pressed={group === g}
-                  onClick={() => {
-                    setGroup(group === g ? '' : String(g));
-                    select('');
-                  }}
-                >
-                  {g || '全部分组'} {c}
-                </button>
-              ))}
-            </div>
-            <ArrowDownWideNarrow />
-            <select
-              aria-label="排序"
-              value={sort}
-              onChange={(e) => {
-                order(e.target.value as SortKey);
-                select('');
-              }}
-            >
-              {Object.entries(sorts).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
-                </option>
-              ))}
-            </select>
-          </nav>
-        </div>
-      )}
-      {error && !firstRun && (
-        <div role="alert" className="banner bad">
-          {error}
-          <button onClick={() => configure(true)}>检查设置</button>
-        </div>
-      )}
-      {!firstRun && (
-        <main ref={grid} tabIndex={-1} style={{ overflow: settings || detail ? 'hidden' : 'auto' }}>
-          {list.map((n) => (
-            <Card
-              key={n.id}
-              node={n}
-              active={current === n}
-              query={query}
-              preferred={config.preferredIpVersion}
-              select={() => select(n.id)}
-              run={run}
-            />
-          ))}
-          {!list.length && (
-            <section className="empty">
-              <h3>{!snapshot ? '暂无本地快照' : '没有匹配的节点'}</h3>
+                />
+                {query && (
+                  <button
+                    aria-label="清空搜索"
+                    onClick={() => {
+                      setQuery('');
+                      select('');
+                      searchInput.current?.focus();
+                    }}
+                  >
+                    <X />
+                  </button>
+                )}
+                <small>演示数据</small>
+                <button onClick={() => showGuide(true)}>引导</button>
+              </div>
+            )}
+            <nav>
+              <div className="strip">
+                {chips.map(([key, label, count]) => (
+                  <button
+                    key={key}
+                    className={key === 'offline' && count ? 'bad' : key === 'online' ? 'good' : ''}
+                    aria-pressed={filter === key}
+                    onClick={() => {
+                      filterBy(filter === key ? 'all' : key);
+                      select('');
+                    }}
+                  >
+                    {label} <b>{count}</b>
+                  </button>
+                ))}
+              </div>
+              {manage.badge}
+              <small className="age" title={unchanged ? '304 未变更' : '上次同步'}>
+                {busy ? '刷新中' : unchanged ? '304 未变更' : visible && <Age time={snapshot?.fetchedAt} />}
+              </small>
               <button
+                title="强制刷新 · ⌘R"
+                aria-label="强制刷新"
+                disabled={!ready(config)}
+                onClick={() => refresh(true)}
+              >
+                <RefreshCw className={busy ? 'spin' : ''} />
+              </button>
+              <button
+                title={'主题 · ' + themes[config.theme]}
+                aria-label="切换主题"
                 onClick={() => {
-                  if (!nodes.length) void refresh(true);
-                  else {
-                    reset();
-                    hostCall(u?.setSubInputValue, '');
-                  }
+                  const theme = ({ system: 'light', light: 'dark', dark: 'system' } as const)[config.theme];
+                  const result = bridge.saveConfig({ theme });
+                  if (result.ok) {
+                    setConfig((c) => ({ ...c, theme }));
+                    notify(themes[theme]);
+                  } else notify(result.message || hint(result.errorCode));
                 }}
               >
-                {nodes.length ? '清空筛选' : '刷新节点'}
+                <Theme />
               </button>
-            </section>
-          )}
-        </main>
-      )}
-      {detail && current && (
-        <Detail toast={settings ? '' : toast} node={current} run={run} close={() => expand(false)} />
-      )}
-      {(settings || firstRun) && (
-        <Settings
-          inline={firstRun && !settings}
-          advanced={() => configure(true)}
-          back={guide ? () => showGuide(false) : undefined}
-          toast={toast}
-          config={config}
-          saved={saved}
-          close={() => configure(false)}
-          clear={() => {
-            const result = bridge.clearCache();
-            if (!result.ok) return result;
-            ++refreshSeqRef.current;
-            pending.current = false;
-            loading(false);
-            cache(null);
-            reset();
-            fail('');
-            mark(false);
-            return result;
-          }}
-        />
-      )}
-      {toast && !settings && !(detail && current) && <output>{toast}</output>}
-      {!firstRun && (
-        <aside>
-          <div>
-            {list.length} 个节点{' '}
-            {hiddenCount > 0 && (
-              <button className="hiddenCount" onClick={() => configure(true)}>
-                已隐藏 {hiddenCount} 台
+              <button title="设置 · ⌘," aria-label="设置" onClick={() => configure(true)}>
+                <Settings2 />
               </button>
+            </nav>
+            <nav>
+              <div className="strip groups">
+                {[['', stats.total], ...Object.entries(stats.groups)].map(([g, c]) => (
+                  <button
+                    key={g}
+                    aria-pressed={group === g}
+                    onClick={() => {
+                      setGroup(group === g ? '' : String(g));
+                      select('');
+                    }}
+                  >
+                    {g || '全部分组'} {c}
+                  </button>
+                ))}
+              </div>
+              {manage.toolbar}
+              <ArrowDownWideNarrow />
+              <select
+                aria-label="排序"
+                value={sort}
+                onChange={(e) => {
+                  order(e.target.value as SortKey);
+                  select('');
+                }}
+              >
+                {Object.entries(sorts).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </nav>
+          </div>
+        )}
+        {error && !firstRun && (
+          <div role="alert" className="banner bad">
+            {error}
+            <button onClick={() => configure(true)}>检查设置</button>
+          </div>
+        )}
+        {!firstRun && (
+          <main ref={grid} tabIndex={-1} style={{ overflow: settings || detail ? 'hidden' : 'auto' }}>
+            {list.map((n) => (
+              <Card
+                key={n.id}
+                extra={manage.card(n)}
+                node={n}
+                active={current === n}
+                query={query}
+                preferred={config.preferredIpVersion}
+                select={() => select(n.id)}
+                run={run}
+              />
+            ))}
+            {!list.length && (
+              <section className="empty">
+                <h3>{!snapshot ? '暂无本地快照' : '没有匹配的节点'}</h3>
+                <button
+                  onClick={() => {
+                    if (!nodes.length) void refresh(true);
+                    else {
+                      reset();
+                      hostCall(u?.setSubInputValue, '');
+                    }
+                  }}
+                >
+                  {nodes.length ? '清空筛选' : '刷新节点'}
+                </button>
+              </section>
             )}
-          </div>{' '}
-          <span>↑ ↓ ← → 选择　 空格 详情　 ↵ {actions[config.defaultAction]}</span>
-        </aside>
-      )}
-    </div>
+          </main>
+        )}
+        {detail && current && (
+          <Detail extra={manage.menu(current)} node={current} run={run} close={() => expand(false)} />
+        )}
+        {manage.content}
+        {(settings || firstRun) && (
+          <Settings
+            inline={firstRun && !settings}
+            advanced={() => configure(true)}
+            back={guide ? () => showGuide(false) : undefined}
+            key={token === undefined ? 'standard' : 'switch'}
+            token={token}
+            config={config}
+            saved={saved}
+            close={() => {
+              configure(false);
+              prefill(undefined);
+            }}
+            clear={() => {
+              const result = bridge.clearCache();
+              if (!result.ok) return result;
+              ++refreshSeqRef.current;
+              pending.current = false;
+              loading(false);
+              cache(null);
+              reset();
+              fail('');
+              mark(false);
+              return result;
+            }}
+          />
+        )}
+        {createPortal(
+          <div className="floats">
+            {toast && <output>{toast}</output>}
+            {manage.floating}
+          </div>,
+          top ?? document.body,
+        )}
+        {manage.bottom}
+        {!firstRun && !manage.sorting && (
+          <aside>
+            <div>
+              {list.length} 个节点{' '}
+              {hiddenCount > 0 && (
+                <button className="hiddenCount" onClick={() => configure(true)}>
+                  已隐藏 {hiddenCount} 台
+                </button>
+              )}
+            </div>{' '}
+            <span>↑ ↓ ← → 选择　 空格 详情　 ↵ {actions[config.defaultAction]}</span>
+          </aside>
+        )}
+      </div>
+    </TopDialog.Provider>
   );
 }

@@ -134,8 +134,10 @@ export function Card({
   query,
   active,
   select,
+  extra,
   preferred,
 }: Props & {
+  extra: React.ReactNode;
   query: string;
   active: boolean;
   select: () => void;
@@ -153,9 +155,9 @@ export function Card({
     <article
       aria-label={n.name}
       aria-current={active}
-      onClick={select}
       onFocus={select}
-      onDoubleClick={(e) => {
+      onClick={(e) => {
+        select();
         if (!(e.target as Element).closest('button')) run(n, 'details');
       }}
     >
@@ -171,6 +173,7 @@ export function Card({
         )}
         {isHighTrafficServer(n) && <small className="bad">流量{pct(n.trafficUsedPercent, 0)}</small>}
         {n.ddns?.ipDrifted && <small className="warn">DDNS漂移</small>}
+        {extra}
       </header>
       {source}
       <div className="metrics">
@@ -218,7 +221,12 @@ export function Card({
   );
 }
 
-export function Detail({ node: n, run, close, toast }: Props & { close: () => void; toast: string }) {
+export function Detail({
+  node: n,
+  run,
+  close,
+  extra,
+}: Props & { extra: React.ReactNode; close: () => void }) {
   const a = n.assetMeta,
     d = n.ddns;
   const date = (t: number) =>
@@ -320,6 +328,7 @@ export function Detail({ node: n, run, close, toast }: Props & { close: () => vo
   };
   return (
     <Modal title={n.name} close={close} drawer>
+      {extra}
       <div className="scroll">
         {Object.entries(sections).map(([title, rows]) => (
           <section key={title}>
@@ -336,7 +345,6 @@ export function Detail({ node: n, run, close, toast }: Props & { close: () => vo
       <footer>
         <Buttons node={n} run={run} wide />
       </footer>
-      {toast && <output>{toast}</output>}
     </Modal>
   );
 }
